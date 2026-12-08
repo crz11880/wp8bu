@@ -450,24 +450,6 @@ class WP_Backup_Api_Archiver {
 	 * @throws RuntimeException wenn der Export unvollständig ist.
 	 */
 	private function add_database( ZipArchive $zip, $tmp_dir, $heartbeat = null ) {
-		global $wpdb;
-
-		if ( null === $wpdb->dbh ) {
-			$wpdb->query( 'SELECT 1' );
-		}
-
-		$dbh = $wpdb->dbh;
-
-		if ( ! $dbh ) {
-			throw new RuntimeException( 'Keine Datenbankverbindung fuer den Export.' );
-		}
-
-		$charset = $dbh->character_set_name();
-
-		if ( ! $charset ) {
-			$charset = 'utf8mb4';
-		}
-
 		$tmp = tempnam( $tmp_dir, 'wbp-db' );
 
 		if ( false === $tmp ) {
@@ -483,11 +465,62 @@ class WP_Backup_Api_Archiver {
 			throw new RuntimeException( 'Temporaere Datei liegt nicht im freigegebenen Verzeichnis: ' . $tmp );
 		}
 
-		$handle = fopen( $tmp, 'wb' );
+		$this->export_database( $real_tmp, $heartbeat );
+
+		if ( false === $zip->addFile( $real_tmp, 'database.sql' ) ) {
+			throw new RuntimeException( 'database.sql konnte nicht ins Archiv aufgenommen werden.' );
+		}
+	}
+
+	/**
+	 * Schreibt einen vollstaendigen SQL-Snapshot in eine vom Aufrufer
+	 * vorbereitete Datei im privaten Speicher. Der Aufrufer darf die
+	 * Datei erst nach erfolgreicher Rueckkehr veroeffentlichen.
+	 *
+	 * @param string        $file      Absoluter Pfad zur vorbereiteten Datei.
+	 * @param callable|null $heartbeat Worker-Heartbeat.
+	 */
+	public function export_database( $file, ?callable $heartbeat = null ) {
+		$handle = fopen( $file, 'wb' );
 
 		if ( ! $handle ) {
 			throw new RuntimeException( 'Temporaere Datei fuer den DB-Export ist nicht beschreibbar.' );
 		}
+
+		try {
+			$this->write_database_snapshot( $handle, $heartbeat );
+			if ( ! fflush( $handle ) ) {
+				throw new RuntimeException( 'DB-Export konnte nicht sauber geschrieben werden.' );
+			}
+		} finally {
+			$closed = fclose( $handle );
+		}
+
+		if ( ! $closed ) {
+			throw new RuntimeException( 'DB-Export konnte nicht sauber geschlossen werden.' );
+		}
+	}
+
+	/**
+	 * Schreibt Schema und Daten aus derselben Snapshot-Transaktion.
+	 *
+	 * @param resource      $handle    Ausgabe-Stream.
+	 * @param callable|null $heartbeat Worker-Heartbeat.
+	 */
+	private function write_database_snapshot( $handle, $heartbeat ) {
+		global $wpdb;
+
+		if ( null === $wpdb->dbh ) {
+			$wpdb->query( 'SELECT 1' );
+		}
+
+		$dbh = $wpdb->dbh;
+
+		if ( ! $dbh ) {
+			throw new RuntimeException( 'Keine Datenbankverbindung fuer den Export.' );
+		}
+
+		$charset = $dbh->character_set_name() ?: 'utf8mb4';
 
 		$this->write(
 			$handle,
@@ -569,14 +602,6 @@ class WP_Backup_Api_Archiver {
 		}
 
 		$this->write( $handle, "SET FOREIGN_KEY_CHECKS=1;\n" );
-
-		if ( ! fclose( $handle ) ) {
-			throw new RuntimeException( 'DB-Export konnte nicht sauber geschlossen werden.' );
-		}
-
-		if ( false === $zip->addFile( $tmp, 'database.sql' ) ) {
-			throw new RuntimeException( 'database.sql konnte nicht ins Archiv aufgenommen werden.' );
-		}
 	}
 
 	/**

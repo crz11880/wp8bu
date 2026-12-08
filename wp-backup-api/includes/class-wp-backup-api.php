@@ -17,7 +17,6 @@ final class WP_Backup_Api {
 
 	const OPTION_KEY_HASH  = 'wp_backup_api_key_hash';
 	const OPTION_JOBS      = 'wp_backup_api_jobs';
-	const OPTION_RETENTION = 'wp_backup_api_retention';
 	const OPTION_LOCK      = 'wp_backup_api_lock';
 
 	/**
@@ -142,6 +141,8 @@ final class WP_Backup_Api {
 		add_action( 'admin_init', array( $this, 'handle_admin_post' ) );
 		add_action( 'admin_menu', array( $this, 'register_admin_page' ) );
 		add_action( 'admin_notices', array( $this, 'render_admin_notices' ) );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_progress' ) );
+		add_action( 'wp_ajax_wp_backup_api_progress', array( $this, 'ajax_admin_progress' ) );
 
 		// Migration: legacy Klartext-Option entfernen.
 		if ( false !== get_option( self::OPTION_SHOW_KEY_LEGACY, false ) ) {
@@ -279,9 +280,6 @@ final class WP_Backup_Api {
 	 * Ergebnis compare-and-swap-geschuetzt. Der Mutator gibt null
 	 * zurueck, wenn keine Änderung noetig ist.
 	 *
-	 * Bei store-Ueberlauf (> MAX_JOBS) werden die aeltesten Eintraege
-	 * inklusive ihrer Archive verworfen, damit keine Archive verwaist.
-	 *
 	 * @param callable $mutator function( array $jobs ): ?array $jobs.
 	 *
 	 * @return bool true wenn geschrieben bzw. unveraendert.
@@ -304,86 +302,34 @@ final class WP_Backup_Api {
 	}
 
 	/**
-	 * Verdraengt aeueste INAKTIVE Jobs, wenn der Store ueber
-	 * MAX_JOBS waechst: erst Reservierung (purging), dann Loeschung
-	 * genau der reservierten IDs. Aktive Jobs bleiben erhalten;
-	 * bei nicht loeschartiven Archiven pausiert die Verdraengung.
+	 * Begrenzt Metadaten ohne zugehoerige Dateien. Weder der Umfang
+	 * des Job-Stores noch das Alter eines Backups berechtigt zur Loeschung.
 	 */
 	private function evict_to_limit() {
-		$jobs = self::get_jobs();
+		$this->mutate_jobs(
+			function ( $jobs ) {
+				$need = count( $jobs ) - self::MAX_JOBS;
+				if ( $need <= 0 ) {
+					return null;
+				}
 
-		if ( count( $jobs ) <= self::MAX_JOBS ) {
-			return;
-		}
-
-		$need         = count( $jobs ) - self::MAX_JOBS;
-		$candidate_ids = array();
-
-		foreach ( $jobs as $id => $job ) {
-			if ( in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
-				continue;
-			}
-
-			$candidate_ids[] = $id;
-
-			if ( count( $candidate_ids ) >= $need ) {
-				break;
-			}
-		}
-
-		if ( count( $candidate_ids ) < $need ) {
-			// Nicht genug inaktive Jobs: Ueberstand bleibt (protokolliert).
-			error_log( 'WP Backup API: Job-Store ueber Limit, aber nur ' . count( $candidate_ids ) . ' von ' . $need . ' Kandidaten inaktiv.' );
-			return;
-		}
-
-		try {
-			$archiver = new WP_Backup_Api_Archiver();
-
-			// Phase 1: genau diese IDs reservieren.
-			$this->mutate_jobs(
-				function ( $store ) use ( $candidate_ids ) {
-					$changed = false;
-
-					foreach ( $candidate_ids as $id ) {
-						if ( isset( $store[ $id ] ) && empty( $store[ $id ]['purging'] ) ) {
-							$store[ $id ]['purging'] = time();
-							$changed                 = true;
-						}
+				$removed = 0;
+				foreach ( $jobs as $id => $job ) {
+					$metadata_only = 'packages' === ( $job['format'] ?? '' )
+						? ! empty( $job['transfer_cleanup_finished'] )
+						: 'failed' === $job['status'] && empty( $job['file'] );
+					if ( ! $metadata_only ) {
+						continue;
 					}
 
-					return $changed ? $store : null;
-				}
-			);
-
-			// Phase 2: nur die reservierten IDs loeschen.
-			$this->mutate_jobs(
-				function ( $store ) use ( $candidate_ids, $archiver ) {
-					$changed = false;
-
-					foreach ( $candidate_ids as $id ) {
-						if ( ! isset( $store[ $id ] ) || empty( $store[ $id ]['purging'] ) ) {
-							continue;
-						}
-
-						$file   = ! empty( $store[ $id ]['file'] ) ? $store[ $id ]['file'] : '';
-						$result = $file ? $archiver->delete_archive( $file ) : 'missing';
-
-						if ( 'deleted' !== $result && 'missing' !== $result ) {
-							error_log( 'WP Backup API: Verdraengtes Archiv nicht geloescht (' . $result . '): ' . $file );
-							continue;
-						}
-
-						unset( $store[ $id ] );
-						$changed = true;
+					unset( $jobs[ $id ] );
+					if ( ++$removed === $need ) {
+						break;
 					}
-
-					return $changed ? $store : null;
 				}
-			);
-		} catch ( Throwable $e ) {
-			error_log( 'WP Backup API: Verdraengung pausiert: ' . $e->getMessage() );
-		}
+				return $removed ? $jobs : null;
+			}
+		);
 	}
 
 	/**
@@ -692,6 +638,7 @@ final class WP_Backup_Api {
 		return array(
 			'id'          => $job['id'],
 			'status'      => $job['status'],
+			'format'      => $job['format'] ?? 'zip',
 			'file_name'   => $file ? basename( $file ) : null,
 			'bytes'       => isset( $job['bytes'] ) ? (int) $job['bytes'] : 0,
 			'checksum'    => isset( $job['checksum'] ) ? $job['checksum'] : null,
@@ -946,16 +893,24 @@ final class WP_Backup_Api {
 	 *
 	 * @return array|null{job:array,created:bool}|null bei Speicherfehler.
 	 */
-	public function start_backup() {
+	public function start_backup( $format = 'zip' ) {
 		$now            = time();
 		$outcome        = null;
 		$schedule_id    = null;
 		$needs_schedule = false;
 
 		$mutated = $this->mutate_jobs(
-			function ( $jobs ) use ( $now, &$outcome, &$schedule_id, &$needs_schedule ) {
+			function ( $jobs ) use ( $now, $format, &$outcome, &$schedule_id, &$needs_schedule ) {
 				foreach ( $jobs as $id => $job ) {
 					$status = isset( $job['status'] ) ? $job['status'] : '';
+					if ( 'packages' === ( $job['format'] ?? '' ) ) {
+						if ( in_array( $status, array( 'pending', 'running' ), true )
+							|| ( 'packages' === $format && 'completed' === $status && empty( $job['transfer_cleanup_finished'] ) ) ) {
+							$outcome = array( 'job' => $job, 'created' => false );
+							return null;
+						}
+						continue;
+					}
 
 					if ( 'pending' === $status ) {
 						$created = isset( $job['created_at'] ) ? (int) $job['created_at'] : $now;
@@ -1013,6 +968,7 @@ final class WP_Backup_Api {
 				$jobs[ $job_id ]  = array(
 					'id'             => $job_id,
 					'status'         => 'pending',
+					'format'         => $format,
 					'file'           => '',
 					'bytes'          => 0,
 					'checksum'       => '',
@@ -1022,9 +978,12 @@ final class WP_Backup_Api {
 					'finished_at'    => 0,
 					'error'          => '',
 				);
+				if ( 'packages' === $format ) {
+					$jobs[ $job_id ]['wordpress_version'] = get_bloginfo( 'version' );
+				}
 
 				$schedule_id    = $job_id;
-				$needs_schedule = true;
+				$needs_schedule = 'zip' === $format;
 				$outcome        = array(
 					'job'     => $jobs[ $job_id ],
 					'created' => true,
@@ -1092,7 +1051,7 @@ final class WP_Backup_Api {
 	public function run_job( $job_id ) {
 		$job = $this->find_job( $job_id );
 
-		if ( ! $job || 'pending' !== $job['status'] ) {
+		if ( ! $job || 'pending' !== $job['status'] || 'packages' === ( $job['format'] ?? '' ) ) {
 			return;
 		}
 
@@ -2236,75 +2195,9 @@ final class WP_Backup_Api {
 		}
 	}
 
-	/**
-	 * Aufbewahrungs-Cleanup, unabhaengig vom Backup-Erfolg – in zwei
-	 * Phasen: Reservierung (CAS) und erst danach das wiederholbare
-	 * Loeschen von Datei und Eintrag. Aktive Jobs werden ausgenommen.
-	 * Fehler werden protokolliert, nie als Job-Fehler gewertet.
-	 */
+	/** Gleicht unklare Archiv-Veroeffentlichungen ab. */
 	public function run_cleanup() {
-		$days   = (int) get_option( self::OPTION_RETENTION, 14 );
-		$cutoff = time() - ( max( 1, $days ) * DAY_IN_SECONDS );
-
 		$this->reconcile_pending_publish();
-
-		try {
-			$archiver = new WP_Backup_Api_Archiver();
-
-			// Phase 1: abgelaufene, nicht aktive Jobs reservieren.
-			$this->mutate_jobs(
-				function ( $jobs ) use ( $cutoff ) {
-					$changed = false;
-
-					foreach ( $jobs as $id => $job ) {
-						if ( in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
-							continue;
-						}
-
-						$finished = isset( $job['finished_at'] ) ? (int) $job['finished_at'] : 0;
-						$created  = isset( $job['created_at'] ) ? (int) $job['created_at'] : 0;
-						$stamp    = $finished ? $finished : $created;
-
-						if ( ! $stamp || $stamp >= $cutoff || ! empty( $job['purging'] ) ) {
-							continue;
-						}
-
-						$jobs[ $id ]['purging'] = time();
-						$changed                = true;
-					}
-
-					return $changed ? $jobs : null;
-				}
-			);
-
-			// Phase 2: reservierte Eintraege loeschen (wiederholbar).
-			$this->mutate_jobs(
-				function ( $jobs ) use ( $archiver ) {
-					$changed = false;
-
-					foreach ( $jobs as $id => $job ) {
-						if ( empty( $job['purging'] ) ) {
-							continue;
-						}
-
-						$file   = ! empty( $job['file'] ) ? $job['file'] : '';
-						$result = $file ? $archiver->delete_archive( $file ) : 'missing';
-
-						if ( 'deleted' !== $result && 'missing' !== $result ) {
-							error_log( 'WP Backup API: Abgelaufenes Archiv konnte nicht geloescht (' . $result . '): ' . $file );
-							continue; // Reservierung bleibt; Retry beim laeuferen.
-						}
-
-						unset( $jobs[ $id ] );
-						$changed = true;
-					}
-
-					return $changed ? $jobs : null;
-				}
-			);
-		} catch ( Throwable $e ) {
-			error_log( 'WP Backup API: Cleanup fehlgeschlagen: ' . $e->getMessage() );
-		}
 	}
 
 	/* ---------------------------------------------------------------------
@@ -2373,6 +2266,25 @@ final class WP_Backup_Api {
 				),
 			)
 		);
+
+		$package_route = '/backups/(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})';
+		foreach (
+			array(
+				'/step'                                              => array( WP_REST_Server::CREATABLE, 'route_package_step' ),
+				'/confirm'                                           => array( WP_REST_Server::CREATABLE, 'route_package_confirm' ),
+				'/parts/(?P<name>manifest\.json|database\.sql|part-[0-9]{6}\.bin)' => array( array( WP_REST_Server::READABLE, 'HEAD' ), 'route_package_download' ),
+			) as $suffix => $route
+		) {
+			register_rest_route(
+				self::REST_NAMESPACE,
+				$package_route . $suffix,
+				array(
+					'methods'             => $route[0],
+					'callback'            => array( $this, $route[1] ),
+					'permission_callback' => array( $this, 'permission_callback' ),
+				)
+			);
+		}
 	}
 
 	/**
@@ -2383,7 +2295,12 @@ final class WP_Backup_Api {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function route_start( $request ) {
-		$result = $this->start_backup();
+		$format = $request->get_param( 'format' ) ?? 'zip';
+		if ( ! in_array( $format, array( 'zip', 'packages' ), true ) ) {
+			return new WP_Error( 'wp_backup_api_format', __( 'Unbekanntes Backup-Format.', 'wp-backup-api' ), array( 'status' => 400 ) );
+		}
+
+		$result = $this->start_backup( $format );
 
 		if ( null === $result ) {
 			return new WP_Error(
@@ -2391,6 +2308,10 @@ final class WP_Backup_Api {
 				__( 'Job-Store konnte nicht geschrieben werden – bitte erneut versuchen.', 'wp-backup-api' ),
 				array( 'status' => 500 )
 			);
+		}
+
+		if ( $format !== ( $result['job']['format'] ?? 'zip' ) ) {
+			return new WP_Error( 'wp_backup_api_format_busy', __( 'Ein Backup in einem anderen Format läuft bereits.', 'wp-backup-api' ), array( 'status' => 409 ) );
 		}
 
 		return new WP_REST_Response(
@@ -2445,22 +2366,39 @@ final class WP_Backup_Api {
 		}
 
 		$backup             = self::job_to_response( $job );
-		$backup['progress'] = null;
-
-		if ( 'running' === $job['status'] ) {
-			$lock = $this->lock_read();
-			if ( ( $lock['job'] ?? '' ) === $id && ! empty( $lock['ts'] ) ) {
-				$backup['progress'] = array(
-					'phase'             => $lock['phase'] ?? null,
-					'last_heartbeat_at' => (int) $lock['ts'],
-				);
-			}
-		}
+		$backup['progress'] = $this->job_progress( $job );
 
 		return new WP_REST_Response(
 			array( 'backup' => $backup ),
 			200,
 			array( 'Cache-Control' => 'private, no-store' )
+		);
+	}
+
+	/**
+	 * Liefert nur das Fortschrittssignal des zum Job passenden Workers.
+	 *
+	 * @param array $job Job.
+	 * @return array|null
+	 */
+	private function job_progress( $job ) {
+		if ( 'packages' === ( $job['format'] ?? '' ) && isset( $job['progress'] )
+			&& in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
+			return $job['progress'];
+		}
+
+		if ( 'running' !== $job['status'] ) {
+			return null;
+		}
+
+		$lock = $this->lock_read();
+		if ( ( $lock['job'] ?? '' ) !== $job['id'] || empty( $lock['ts'] ) ) {
+			return null;
+		}
+
+		return array(
+			'phase'             => $lock['phase'] ?? null,
+			'last_heartbeat_at' => (int) $lock['ts'],
 		);
 	}
 
@@ -2485,6 +2423,10 @@ final class WP_Backup_Api {
 				__( 'Backup nicht gefunden.', 'wp-backup-api' ),
 				array( 'status' => 404 )
 			);
+		}
+
+		if ( 'packages' === ( $job['format'] ?? '' ) ) {
+			return new WP_Error( 'wp_backup_api_confirm_required', __( 'Paket-Backups erfordern eine Bestätigung der geprüften Übertragung.', 'wp-backup-api' ), array( 'status' => 409 ) );
 		}
 
 		if ( in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
@@ -2545,6 +2487,172 @@ final class WP_Backup_Api {
 			),
 			200
 		);
+	}
+
+	/**
+	 * POST /backups/{id}/step — ein wiederholbarer Paket-Schritt.
+	 */
+	public function route_package_step( $request ) {
+		$id   = $request->get_url_params()['id'];
+		$lock = $this->open_execution_lock( $id, '' );
+		if ( ! is_resource( $lock ) ) {
+			return new WP_Error( 'wp_backup_api_worker_busy', __( 'Ausführungssperre nicht verfügbar.', 'wp-backup-api' ), array( 'status' => 503 ) );
+		}
+
+		try {
+			$job = $this->read_array_option( self::OPTION_JOBS )[ $id ] ?? null;
+			if ( 'packages' !== ( $job['format'] ?? '' ) ) {
+				return new WP_Error( 'wp_backup_api_not_found', __( 'Paket-Backup nicht gefunden.', 'wp-backup-api' ), array( 'status' => 404 ) );
+			}
+			if ( in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
+				$this->advance_package_job( $id, $job );
+			}
+
+			return $this->route_status( $request );
+		} catch ( Throwable $error ) {
+			error_log( 'WP Backup API: Paket-Schritt für ' . $id . ' fehlgeschlagen: ' . $error->getMessage() );
+			return new WP_Error( 'wp_backup_api_package_step_failed', __( 'Paket-Schritt fehlgeschlagen. Fertige Teile bleiben erhalten.', 'wp-backup-api' ), array( 'status' => 500 ) );
+		} finally {
+			fclose( $lock );
+		}
+	}
+
+	/**
+	 * Fuehrt einen Schritt bei gehaltener Dateisperre aus.
+	 */
+	private function advance_package_job( $id, $job ) {
+		$moved = $this->mutate_jobs(
+			function ( $jobs ) use ( $id ) {
+				if ( ! in_array( $jobs[ $id ]['status'] ?? '', array( 'pending', 'running' ), true ) ) {
+					return null;
+				}
+				$jobs[ $id ]['status']     = 'running';
+				$jobs[ $id ]['started_at'] = $jobs[ $id ]['started_at'] ?: time();
+				return $jobs;
+			}
+		);
+		$current = $this->read_array_option( self::OPTION_JOBS )[ $id ] ?? null;
+		if ( ! $moved || 'running' !== ( $current['status'] ?? '' ) ) {
+			return;
+		}
+
+		$last = null;
+		$heartbeat = function ( $phase ) use ( $id, &$last ) {
+			$now = time();
+			if ( ( $last['phase'] ?? null ) === $phase && $now - $last['last_heartbeat_at'] < 5 ) {
+				return;
+			}
+
+			$current = $this->read_array_option( self::OPTION_JOBS )[ $id ] ?? null;
+			if ( 'running' !== ( $current['status'] ?? '' ) || ! empty( $current['cancel_requested'] ) ) {
+				throw new RuntimeException( 'Paket-Backup wurde abgebrochen.' );
+			}
+			$last = array( 'phase' => $phase, 'last_heartbeat_at' => $now );
+			$this->update_job( $id, array( 'progress' => $last ) );
+		};
+
+		$result = null;
+		$error  = null;
+		try {
+			$backup = new WP_Backup_API_Package_Backup( new WP_Backup_Api_Archiver(), $id );
+			$result = $backup->step( $job['wordpress_version'], $heartbeat );
+		} catch ( Throwable $exception ) {
+			$error = $exception;
+		}
+
+		$saved = $this->mutate_jobs(
+			function ( $jobs ) use ( $id, $result ) {
+				if ( 'running' !== ( $jobs[ $id ]['status'] ?? '' ) ) {
+					return null;
+				}
+
+				$job = &$jobs[ $id ];
+				if ( ! empty( $job['cancel_requested'] ) ) {
+					$job['status']      = 'failed';
+					$job['finished_at'] = time();
+					$job['error']       = __( 'Backup im WordPress-Admin abgebrochen.', 'wp-backup-api' );
+				} elseif ( ! empty( $result['finished'] ) ) {
+					$job['status']      = 'completed';
+					$job['finished_at'] = time();
+					$job['checksum']    = $result['checksum'];
+				} else {
+					$job['status'] = 'pending';
+				}
+				return $jobs;
+			}
+		);
+
+		if ( ! $saved ) {
+			throw new RuntimeException( 'Paket-Status konnte nicht gespeichert werden.' );
+		}
+		if ( $error && empty( $this->read_array_option( self::OPTION_JOBS )[ $id ]['cancel_requested'] ) ) {
+			throw $error;
+		}
+	}
+
+	/**
+	 * GET|HEAD /backups/{id}/parts/{name}
+	 */
+	public function route_package_download( $request ) {
+		$params = $request->get_url_params();
+		$job    = $this->find_job( $params['id'] );
+		if ( 'packages' !== ( $job['format'] ?? '' ) || 'completed' !== $job['status'] || ! empty( $job['transfer_confirmed'] ) ) {
+			return new WP_Error( 'wp_backup_api_not_found', __( 'Paket-Backup nicht zum Download verfügbar.', 'wp-backup-api' ), array( 'status' => 404 ) );
+		}
+
+		try {
+			$backup = new WP_Backup_API_Package_Backup( new WP_Backup_Api_Archiver(), $params['id'] );
+			$part   = $backup->download( $params['name'] );
+			if ( ! $part || ! is_file( $part['path'] ) || is_link( $part['path'] )
+				|| $part['path'] !== realpath( $part['path'] ) ) {
+				return new WP_Error( 'wp_backup_api_not_found', __( 'Backup-Teil nicht gefunden.', 'wp-backup-api' ), array( 'status' => 404 ) );
+			}
+
+			return $this->prepare_download( $request, $part['path'], $params['name'], $part['sha256'], $part['type'], $part['bytes'] );
+		} catch ( Throwable $error ) {
+			return new WP_Error( 'wp_backup_api_storage', __( 'Backup-Teil konnte nicht gelesen werden.', 'wp-backup-api' ), array( 'status' => 500 ) );
+		}
+	}
+
+	/**
+	 * POST /backups/{id}/confirm — bestaetigtes Manifest berechtigt zum Loeschen.
+	 */
+	public function route_package_confirm( $request ) {
+		$id   = $request->get_url_params()['id'];
+		$hash = $request->get_param( 'manifest_sha256' );
+		if ( ! is_string( $hash ) || ! preg_match( '/\A[0-9a-f]{64}\z/', $hash ) ) {
+			return new WP_Error( 'wp_backup_api_manifest_required', __( 'SHA-256 des gespeicherten Manifests erforderlich.', 'wp-backup-api' ), array( 'status' => 400 ) );
+		}
+		$lock = $this->open_execution_lock( $id, '' );
+		if ( ! is_resource( $lock ) ) {
+			return new WP_Error( 'wp_backup_api_worker_busy', __( 'Ausführungssperre nicht verfügbar.', 'wp-backup-api' ), array( 'status' => 503 ) );
+		}
+
+		try {
+			$job = $this->read_array_option( self::OPTION_JOBS )[ $id ] ?? null;
+			if ( 'packages' !== ( $job['format'] ?? '' ) || 'completed' !== $job['status']
+				|| ! hash_equals( $job['checksum'], $hash ) ) {
+				return new WP_Error( 'wp_backup_api_manifest_mismatch', __( 'Kein abgeschlossenes Paket-Backup mit dieser Manifest-Prüfsumme.', 'wp-backup-api' ), array( 'status' => 409 ) );
+			}
+			if ( ! empty( $job['transfer_cleanup_finished'] ) ) {
+				return new WP_REST_Response( array( 'confirmed' => true, 'id' => $id ), 200 );
+			}
+			if ( empty( $job['transfer_confirmed'] ) && ! $this->update_job( $id, array( 'transfer_confirmed' => time() ) ) ) {
+				throw new RuntimeException( 'Transferbestaetigung konnte nicht gespeichert werden.' );
+			}
+
+			$backup = new WP_Backup_API_Package_Backup( new WP_Backup_Api_Archiver(), $id );
+			$backup->discard();
+			if ( ! $this->update_job( $id, array( 'transfer_cleanup_finished' => time() ) ) ) {
+				throw new RuntimeException( 'Loeschung konnte nicht im Job-Store bestaetigt werden.' );
+			}
+			return new WP_REST_Response( array( 'confirmed' => true, 'id' => $id ), 200 );
+		} catch ( Throwable $error ) {
+			error_log( 'WP Backup API: Paket-Loeschung für ' . $id . ' fehlgeschlagen: ' . $error->getMessage() );
+			return new WP_Error( 'wp_backup_api_package_confirm_failed', __( 'Lokales Backup konnte nicht vollständig entfernt werden. Bestätigung erneut senden.', 'wp-backup-api' ), array( 'status' => 500 ) );
+		} finally {
+			fclose( $lock );
+		}
 	}
 
 	/**
@@ -2611,7 +2719,11 @@ final class WP_Backup_Api {
 			);
 		}
 
-		$handle = fopen( $real, 'rb' );
+		return $this->prepare_download( $request, $real, basename( $real ), $job['checksum'] ?? '' );
+	}
+
+	private function prepare_download( $request, $path, $name, $checksum, $type = 'application/zip', $expected_size = null ) {
+		$handle = fopen( $path, 'rb' );
 
 		if ( ! $handle ) {
 			return new WP_Error(
@@ -2623,7 +2735,7 @@ final class WP_Backup_Api {
 
 		$stat = fstat( $handle );
 
-		if ( false === $stat ) {
+		if ( false === $stat || ( null !== $expected_size && $stat['size'] !== $expected_size ) ) {
 			fclose( $handle );
 
 			return new WP_Error(
@@ -2633,14 +2745,12 @@ final class WP_Backup_Api {
 			);
 		}
 
-		$size  = (int) $stat['size'];
-		$check = isset( $job['checksum'] ) ? $job['checksum'] : '';
-
 		$this->download_stream = array(
 			'handle'   => $handle,
-			'size'     => $size,
-			'name'     => basename( $real ),
-			'checksum' => $check,
+			'size'     => (int) $stat['size'],
+			'name'     => $name,
+			'checksum' => $checksum,
+			'type'     => $type,
 			'request'  => spl_object_id( $request ),
 		);
 
@@ -2679,7 +2789,7 @@ final class WP_Backup_Api {
 
 		$this->download_stream = null;
 
-		header( 'Content-Type: application/zip' );
+		header( 'Content-Type: ' . $stream['type'] );
 		header( 'Content-Disposition: attachment; filename="' . $stream['name'] . '"' );
 		header( 'Content-Length: ' . $stream['size'] );
 		header( 'Cache-Control: private, no-store' );
@@ -2787,10 +2897,10 @@ final class WP_Backup_Api {
 	}
 
 	/**
-	 * Admin-Handler fuer Schluessel-, Aufbewahrungs- und Job-Aktionen.
+	 * Admin-Handler fuer Schluessel- und Job-Aktionen.
 	 */
 	public function handle_admin_post() {
-		if ( ! is_admin() || empty( $_POST['action'] ) ) {
+		if ( ! is_admin() || wp_doing_ajax() || empty( $_POST['action'] ) ) {
 			return;
 		}
 
@@ -2831,12 +2941,6 @@ final class WP_Backup_Api {
 				$redirect .= '&msg=key-revoked';
 				break;
 
-			case 'wp_backup_api_save':
-				$retention = isset( $_POST['retention'] ) ? absint( wp_unslash( $_POST['retention'] ) ) : 14;
-				update_option( self::OPTION_RETENTION, min( 365, max( 1, $retention ) ) );
-				$redirect .= '&msg=saved';
-				break;
-
 			case 'wp_backup_api_cancel_job':
 				$job_id    = isset( $_POST['job_id'] ) && is_string( $_POST['job_id'] ) ? sanitize_key( wp_unslash( $_POST['job_id'] ) ) : '';
 				$redirect .= '&msg=' . ( $job_id ? $this->cancel_job( $job_id ) : 'job-cancel-failed' );
@@ -2844,6 +2948,11 @@ final class WP_Backup_Api {
 
 			case 'wp_backup_api_delete_job':
 				$job_id         = isset( $_POST['job_id'] ) ? sanitize_key( wp_unslash( $_POST['job_id'] ) ) : '';
+				$selected       = $this->find_job( $job_id );
+				if ( 'packages' === ( $selected['format'] ?? '' ) && empty( $selected['transfer_cleanup_finished'] ) ) {
+					$redirect .= '&msg=job-delete-package';
+					break;
+				}
 				$deleted        = false;
 				$blocked_active = false;
 
@@ -2927,6 +3036,113 @@ final class WP_Backup_Api {
 	}
 
 	/**
+	 * Laedt die Live-Anzeige nur auf der Plugin-Einstellungsseite.
+	 *
+	 * @param string $hook Aktuelle Admin-Seite.
+	 */
+	public function enqueue_admin_progress( $hook ) {
+		if ( 'settings_page_wp-backup-api' !== $hook ) {
+			return;
+		}
+
+		wp_enqueue_script(
+			'wp-backup-api-progress',
+			plugins_url( 'assets/admin-progress.js', WP_BACKUP_API_PLUGIN_FILE ),
+			array(),
+			WP_BACKUP_API_VERSION,
+			true
+		);
+	}
+
+	/**
+	 * Statusabfrage fuer angemeldete Administratoren.
+	 */
+	public function ajax_admin_progress() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( null, 403 );
+		}
+
+		check_ajax_referer( 'wp-backup-api-progress' );
+		wp_send_json_success( $this->admin_progress_text( self::get_jobs() ) );
+	}
+
+	/**
+	 * Zeigt vorzugsweise einen aktiven Job, sonst den zuletzt gestarteten.
+	 *
+	 * @param array $jobs Job-Liste.
+	 * @return string
+	 */
+	private function admin_progress_text( $jobs ) {
+		$current = null;
+		foreach ( $jobs as $job ) {
+			$active         = in_array( $job['status'], array( 'pending', 'running' ), true );
+			$current_active = $current && in_array( $current['status'], array( 'pending', 'running' ), true );
+			if (
+				! $current || ( $active && ! $current_active )
+				|| ( $active === $current_active && (int) $job['created_at'] > (int) $current['created_at'] )
+			) {
+				$current = $job;
+			}
+		}
+
+		if ( ! $current ) {
+			return __( 'Noch keine Backups vorhanden.', 'wp-backup-api' );
+		}
+
+		$labels = $this->status_labels();
+		$status = $current['status'];
+		$lines  = array(
+			sprintf( __( 'Backup %1$s – %2$s', 'wp-backup-api' ), substr( $current['id'], 0, 8 ), $labels[ $status ] ?? $status ),
+		);
+
+		$progress = $this->job_progress( $current );
+		if ( 'running' === $status || ( 'pending' === $status && $progress ) ) {
+			$phases = array(
+				'preparing'   => __( 'Backup vorbereiten', 'wp-backup-api' ),
+				'database'    => __( 'Datenbank exportieren', 'wp-backup-api' ),
+				'uploads'     => __( 'Medien sammeln', 'wp-backup-api' ),
+				'plugins'     => __( 'Plugins sammeln', 'wp-backup-api' ),
+				'themes'      => __( 'Themes sammeln', 'wp-backup-api' ),
+				'compressing' => __( 'ZIP komprimieren', 'wp-backup-api' ),
+				'checksum'    => __( 'SHA-256 berechnen', 'wp-backup-api' ),
+				'publishing'  => __( 'Archiv zum Download bereitstellen', 'wp-backup-api' ),
+			);
+			if ( 'packages' === ( $current['format'] ?? '' ) ) {
+				$phases = array(
+					'database'   => __( 'Datenbank exportieren', 'wp-backup-api' ),
+					'checksum'   => __( 'SQL-Snapshot prüfen', 'wp-backup-api' ),
+					'packaging'  => __( 'Dateien paketweise sichern', 'wp-backup-api' ),
+					'publishing' => __( 'Manifest zum Download bereitstellen', 'wp-backup-api' ),
+				);
+			}
+			$phase   = $progress['phase'] ?? '';
+			$index   = array_search( $phase, array_keys( $phases ), true );
+			$lines[] = false === $index
+				? __( 'Noch keine Phase gemeldet.', 'wp-backup-api' )
+				: sprintf( __( 'Phase %1$d von %2$d: %3$s', 'wp-backup-api' ), $index + 1, count( $phases ), $phases[ $phase ] );
+
+			if ( ! empty( $progress['last_heartbeat_at'] ) ) {
+				$lines[] = sprintf( __( 'Letztes Lebenszeichen: %s', 'wp-backup-api' ), wp_date( 'd.m.Y H:i:s', $progress['last_heartbeat_at'] ) );
+			}
+		}
+
+		if ( ! empty( $current['started_at'] ) ) {
+			$end      = (int) ( $current['finished_at'] ?? 0 ) ?: time();
+			$elapsed  = max( 0, $end - (int) $current['started_at'] );
+			$duration = sprintf( '%02d:%02d:%02d', intdiv( $elapsed, 3600 ), intdiv( $elapsed % 3600, 60 ), $elapsed % 60 );
+			$lines[]  = sprintf( __( 'Laufzeit: %s', 'wp-backup-api' ), $duration );
+		}
+
+		if ( 'running' === $status && ! empty( $current['cancel_requested'] ) ) {
+			$lines[] = __( 'Abbruch angefordert.', 'wp-backup-api' );
+		} elseif ( 'failed' === $status && ! empty( $current['error'] ) ) {
+			$lines[] = $current['error'];
+		}
+
+		return implode( "\n", $lines );
+	}
+
+	/**
 	 * Admin-Notices (Aktivierungsfehler auf der Einstellungsseite).
 	 */
 	public function render_admin_notices() {
@@ -2975,7 +3191,6 @@ final class WP_Backup_Api {
 		}
 
 		$hash      = get_option( self::OPTION_KEY_HASH, '' );
-		$retention = (int) get_option( self::OPTION_RETENTION, 14 );
 		$jobs      = self::get_jobs();
 		$labels    = $this->status_labels();
 
@@ -2983,10 +3198,10 @@ final class WP_Backup_Api {
 			'key-generated'      => __( 'API-Schluessel wurde erzeugt bzw. rotiert.', 'wp-backup-api' ),
 			'key-error'          => __( 'API-Schluessel konnte nicht gespeichert werden.', 'wp-backup-api' ),
 			'key-revoked'        => __( 'API-Schluessel wurde widerrufen.', 'wp-backup-api' ),
-			'saved'              => __( 'Einstellungen gespeichert.', 'wp-backup-api' ),
 			'job-deleted'        => __( 'Backup wurde geloescht.', 'wp-backup-api' ),
 			'job-delete-active'  => __( 'Laufendes oder geplantes Backup kann nicht geloescht werden.', 'wp-backup-api' ),
 			'job-delete-failed'  => __( 'Backup konnte nicht geloescht werden (Archiv oder Eintrag nicht gefunden).', 'wp-backup-api' ),
+			'job-delete-package' => __( 'Paket-Backups bleiben bis zur Bestätigung der geprüften Übertragung erhalten.', 'wp-backup-api' ),
 			'job-cancelled'      => __( 'Backup wurde abgebrochen.', 'wp-backup-api' ),
 			'job-cancel-requested' => __( 'Abbruch angefordert. Der Worker stoppt am nächsten Prüfpunkt. Falls er bereits beendet wurde, Seite neu laden und erneut auf Abbrechen klicken.', 'wp-backup-api' ),
 			'job-cancel-failed'  => __( 'Backup konnte nicht abgebrochen werden. Es ist nicht mehr aktiv oder die Ausführungssperre konnte nicht geprüft werden.', 'wp-backup-api' ),
@@ -3055,22 +3270,12 @@ final class WP_Backup_Api {
 				</form>
 			<?php endif; ?>
 
-			<h2><?php esc_html_e( 'Aufbewahrung', 'wp-backup-api' ); ?></h2>
-
-			<form method="post">
-				<?php wp_nonce_field( 'wp-backup-api' ); ?>
-				<p>
-					<label for="wbp-retention">
-						<?php esc_html_e( 'Backups automatisch löschen nach', 'wp-backup-api' ); ?>
-					</label>
-					<input type="number" min="1" max="365" id="wbp-retention" name="retention"
-						   value="<?php echo esc_attr( $retention ); ?>" class="small-text" />
-					<?php esc_html_e( 'Tagen', 'wp-backup-api' ); ?>
-				</p>
-				<p><button class="button" name="action" value="wp_backup_api_save"><?php esc_html_e( 'Speichern', 'wp-backup-api' ); ?></button></p>
-			</form>
-
 			<h2><?php esc_html_e( 'Backups', 'wp-backup-api' ); ?></h2>
+			<div id="wp-backup-api-progress"
+				 data-nonce="<?php echo esc_attr( wp_create_nonce( 'wp-backup-api-progress' ) ); ?>"
+				 style="white-space:pre-line;"
+				 role="status"><?php echo esc_html( $this->admin_progress_text( $jobs ) ); ?></div>
+			<p id="wp-backup-api-progress-error" hidden><?php esc_html_e( 'Live-Status konnte nicht geladen werden. Die letzte Anzeige bleibt sichtbar.', 'wp-backup-api' ); ?></p>
 
 			<?php if ( empty( $jobs ) ) : ?>
 				<p><?php esc_html_e( 'Noch keine Backups vorhanden.', 'wp-backup-api' ); ?></p>

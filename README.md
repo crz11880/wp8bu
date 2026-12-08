@@ -75,6 +75,41 @@ curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
 
 ## Backups & Aufbewahrung
 
+### Paketmodus (ab Plugin 1.5.0)
+
+Der Modus `packages` ist optional; vorhandene ZIP-Clients funktionieren weiter.
+Der Empfänger startet ihn mit `POST /backups` und `{"format":"packages"}`,
+führt Schritte über `POST /backups/{id}/step` aus und lädt anschließend
+die Dateien über `GET /backups/{id}/parts/{name}`. Erst
+`POST /backups/{id}/confirm` mit `manifest_sha256` bestätigt die vollständige,
+geprüfte NAS-Ablage. Paketdaten ohne Bestätigung unterliegen keiner automatischen
+Fristlöschung.
+
+Für einen ersten Lauf vom Linux-Host mit CIFS-Freigabe:
+
+```sh
+python3 n8n/receive-packages.py receive \
+  --url https://example.com --site example-com --key-file ~/wp-backup-key \
+  --mount /mnt/wordpress-backups --source //nas.example.com/wordpress-backups
+```
+
+Die Schlüsseldatei enthält nur den WordPress-API-Schlüssel. Der Empfänger prüft
+die tatsächliche CIFS-Quelle, setzt abgebrochene Übertragungen fort, veröffentlicht
+geprüfte Sätze unter einem eigenen Unterordner pro Backup und behält die drei
+jüngsten vollständigen Stände pro Website. Die bisherigen n8n-JSON-Workflows
+verwenden den ZIP-Modus.
+
+Die Dateiteile lassen sich vor einem Test-Restore in einem **neuen** Verzeichnis
+zusammensetzen:
+
+```sh
+python3 n8n/receive-packages.py restore /pfad/zum/backup /pfad/zur/neuen-ablage
+```
+
+Danach `database.sql` in einer Testdatenbank importieren und `uploads`,
+`plugins` und `themes` in die passende WordPress-Testinstallation kopieren.
+Die Core-Version steht im Manifest.
+
 - Unter **Einstellungen → WP Backup API → Backups** können geplante und
   laufende Backups abgebrochen werden. Ein aktiver Worker der Version 1.3.0
   oder neuer stoppt am nächsten Prüfpunkt; bei freier Ausführungssperre wird
@@ -100,8 +135,10 @@ curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
 
 - Download und Admin-Löschung sind auf reguläre Dateien im Archivverzeichnis
   begrenzt (kanonische Pfadprüfung).
-- Aufbewahrungsfrist: einstellbar (Default 14 Tage), Cleanup läuft nach jedem
-  Backup **und** zusätzlich wöchentlich per WP-Cron.
+- Backup-Dateien verfallen auf WordPress nicht nach einer Frist. n8n löscht
+  Einzel-ZIPs nach geprüfter Ablage; bei Paket-Backups erfolgt dies über die
+  Transferbestätigung. Auf der NAS bleiben drei vollständige Paket-Backups
+  pro Website.
 - Maximal 1 paralleles Backup; verwaiste Läufe werden nachgeplant oder auf
   `failed` gesetzt.
 - **WP-Cron:** Der Start stößt einen Loopback auf `wp-cron.php` an. Hosts, auf

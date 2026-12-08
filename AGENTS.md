@@ -34,7 +34,8 @@ Status pollen → Archiv laden → Prüfsumme prüfen → verschlüsselte Ablage
 - `GET  /wp-json/wp-backup/v1/backups/{id}/download` – ZIP (DB-Export + uploads/plugins/themes)
 - Auth: `Authorization: Bearer <key>`, Schlüssel wird nur als Hash gespeichert, per Admin-Seite erzeugen/rotieren/widerrufen
 - Ablage außerhalb des Web-Roots (`wp-content/../wp-backup-api`, Fallback `wp-content/wp-backup-api`)
-- Aufbewahrungsfrist (Default 14 Tage), max. 1 paralleles Backup, SHA-256-Prüfsumme
+- Keine Fristlöschung auf WordPress; drei vollständige Stände pro Website auf der NAS,
+  max. 1 paralleles Backup, SHA-256-Prüfsumme
 - n8n-Workflow als importierbares JSON unter `n8n/`
 
 ## Struktur

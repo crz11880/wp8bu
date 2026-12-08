@@ -376,7 +376,7 @@
           "timeout": 60000,
           "response": {
             "response": {
-              "neverError": true
+              "neverError": false
             }
           }
         }

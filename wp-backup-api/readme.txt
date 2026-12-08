@@ -4,7 +4,7 @@ Tags: backup, rest-api, n8n, automation
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.5.1
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -27,8 +27,8 @@ Der API-Schlüssel wird unter *Einstellungen → WP Backup API* erzeugt, rotiert
 wiederufen; in der Datenbank liegt nur sein Hash. Alle Aufrufe erfordern HTTPS
 (`WP_BACKUP_API_ALLOW_HTTP` als Test-Ausnahme). Backups werden in einem gegen
 Webzugriff abgesicherten Verzeichnis abgelegt (`wp-content/../wp-backup-api`,
-Fallback `wp-content/wp-backup-api`) und nach der Aufbewahrungsfrist
-(Default: 14 Tage) automatisch gelöscht. Pro Website läuft maximal ein Backup.
+Fallback `wp-content/wp-backup-api`). Backups verfallen nicht nach einer Frist.
+Pro Website läuft maximal ein Backup.
 
 == Installation ==
 
@@ -37,6 +37,19 @@ Fallback `wp-content/wp-backup-api`) und nach der Aufbewahrungsfrist
 3. *Einstellungen → WP Backup API* öffnen, Schlüssel erzeugen und in n8n hinterlegen.
 
 == Changelog ==
+
+= 1.5.1 =
+* Die automatische Fristlöschung und ihre Einstellung wurden entfernt.
+
+= 1.5.0 =
+* Paketmodus: Datenbank-Snapshot, fortsetzbare Dateiteile und SHA-256-Manifest.
+  WordPress entfernt lokale Teile erst nach Transferbestätigung.
+
+= 1.4.1 =
+* Die Live-Statusabfrage wird nicht mehr vom Handler der Admin-Formulare abgefangen.
+
+= 1.4.0 =
+* Live-Anzeige mit Backup-Phase, Laufzeit und letztem Lebenszeichen im WordPress-Admin.
 
 = 1.3.0 =
 * Geplante und laufende Backups lassen sich im WordPress-Admin abbrechen.
