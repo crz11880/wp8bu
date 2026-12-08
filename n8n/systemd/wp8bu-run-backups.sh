@@ -4,17 +4,17 @@
 #
 # Ablage auf dem Host (n8nbrain):
 #   ~/.config/wp8bu/sites.csv   site_name,url – eine Zeile pro Website
+#   ~/.config/wp8bu/<site>.key   Bearer-Schlüssel der jeweiligen Website
+#   ~/.wp8bu_key                 Fallback-Schlüssel, wenn kein site.eigener existiert
 #   ~/.config/wp8bu/config.sh   MOUNT und CIFS_SOURCE
 #   ~/.config/wp8bu/chat_id     Telegram-Chat-ID des Empfaengers
 #   ~/.config/jarvis-telegram/token
-#   ~/.wp8bu_key                WP-Backup-API-Bearer-Schluessel
 #   ~/.local/bin/wp8bu-receive-packages   der EMPFAENGER (siehe ../receive-packages.py)
 
 set -u
 
 CONF="$HOME/.config/wp8bu"
 RECEIVER="$HOME/.local/bin/wp8bu-receive-packages"
-KEY_FILE="$HOME/.wp8bu_key"
 TG_TOKEN_FILE="$HOME/.config/jarvis-telegram/token"
 
 notify() {
@@ -41,12 +41,17 @@ while IFS=, read -r site url rest; do
 	case "$site" in ''|'#'*) continue ;; esac
 	site=$(echo "$site" | tr -d '[:space:]')
 	url=$(echo "$url" | tr -d '[:space:]')
+	key="$CONF/${site}.key"
+	[ -f "$key" ] || key="$HOME/.wp8bu_key"
 	out=$("$RECEIVER" receive \
-		--url "$url" --site "$site" --key-file "$KEY_FILE" \
+		--url "$url" --site "$site" --key-file "$key" \
 		--mount "$MOUNT" --source "$CIFS_SOURCE" 2>&1)
 	rc=$?
-	logger -t wp8bu "$site rc=$rc ${out:0:2000}"
-	if [ "$rc" -ne 0 ]; then
+	if [ "$rc" -eq 0 ]; then
+		logger -t wp8bu -- "$site rc=$rc ${out:0:900}"
+	else
+		reason=$(printf '%s\n' "$out" | awk 'NF { last = $0 } END { print last }')
+		logger -t wp8bu -- "$site rc=$rc ${reason:0:800}"
 		fail=1
 		notify "⚠️ WP Backup $site fehlgeschlagen:
 ${out:0:800}"

@@ -188,6 +188,22 @@ Fehler per Telegram (gekürzt); der Fehlerfall enthält den letzten Ausgabenabsc
 Verzeichnis-Read aus (`verify_mount`) und prüft danach zwingend die
 CIFS-Quelle per `findmnt`, bevor Daten geschrieben oder bestätigt werden.
 
+### Neue Website hinzufügen
+
+1. **Auf der neuen Website:** Plugin **WP Backup API** installieren und
+   aktivieren → *Einstellungen → WP Backup API* → **Schlüssel erzeugen** und
+   anzeigen (der Schlüssel wird nur einmal angezeigt).
+2. **Auf dem Backup-Host** den Schlüssel ablegen (Name = site_name):
+   `~/.config/wp8bu/<site_name>.key` (chmod 600, nur der `wbp_…`-Schlüssel).
+3. **In die Site-Liste eintragen** (`~/.config/wp8bu/sites.csv`, eine Zeile):
+   `<site_name>,https://domain.de` – `site_name` nur Kleinbuchstaben,
+   Ziffern, Bindestriche (wird NAS-Ordnername).
+4. **Testen (optional):** `systemctl --user start wp8bu-backup.service` –
+   danach erscheint unter `WP8BU/<site_name>/` der erste geprüfte Stand.
+
+Ab dann läuft die Seite automatisch im Wochenplan mit; Fehler melden sich per
+Telegram. Pro Website gelten unabhängig Retention (3 Stände) und eigene Sperre.
+
 ## n8n-Workflows einrichten (Multi-Site)
 
 > **Hinweis:** Produktiv läuft der paketbasierte Weg über den systemd-Timer
