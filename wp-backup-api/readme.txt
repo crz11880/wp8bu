@@ -4,7 +4,7 @@ Tags: backup, rest-api, n8n, automation
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -38,7 +38,12 @@ Fallback `wp-content/wp-backup-api`) und nach der Aufbewahrungsfrist
 
 == Changelog ==
 
+= 1.3.0 =
+* Geplante und laufende Backups lassen sich im WordPress-Admin abbrechen.
+
 = 1.2.0 =
+* Der Status-Endpunkt meldet bei laufenden Backups die aktuelle Phase und
+  den Zeitpunkt des letzten Worker-Heartbeats.
 * Neuer Endpunkt DELETE /backups/{id}: entfernt Archiv und Job-Eintrag eines
   abgeschlossenen Backups (läuft ein Backup noch, antwortet die API mit 409).
 

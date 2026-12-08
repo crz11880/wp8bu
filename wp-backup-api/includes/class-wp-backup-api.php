@@ -481,6 +481,16 @@ final class WP_Backup_Api {
 	 * @return array Lock-Wert.
 	 */
 	private function lock_read() {
+		return $this->read_array_option( self::OPTION_LOCK );
+	}
+
+	/**
+	 * Liest eine Array-Option ohne Cache ueber die getrennte Verbindung.
+	 *
+	 * @param string $option Optionsname.
+	 * @return array
+	 */
+	private function read_array_option( $option ) {
 		global $wpdb;
 
 		$dbh = $this->cas_dbh();
@@ -489,7 +499,7 @@ final class WP_Backup_Api {
 			return array();
 		}
 
-		$name = $dbh->real_escape_string( self::OPTION_LOCK );
+		$name = $dbh->real_escape_string( $option );
 		$res  = $dbh->query( "SELECT option_value FROM {$wpdb->options} WHERE option_name = '{$name}' LIMIT 1" );
 
 		if ( ! $res ) {
@@ -497,19 +507,10 @@ final class WP_Backup_Api {
 		}
 
 		$row  = $res->fetch_row();
-		$lock = array();
-
 		$res->free();
 
-		if ( $row ) {
-			$lock = maybe_unserialize( $row[0] );
-
-			if ( ! is_array( $lock ) ) {
-				$lock = array();
-			}
-		}
-
-		return $lock;
+		$value = $row ? maybe_unserialize( $row[0] ) : null;
+		return is_array( $value ) ? $value : array();
 	}
 
 	/**
@@ -902,10 +903,11 @@ final class WP_Backup_Api {
 	 *
 	 * @param string $job_id Job-ID.
 	 * @param string $token  Worker-Token.
+	 * @param string|null $phase Neue Phase, falls sie sich aendert.
 	 *
 	 * @return bool false, wenn die Ownership verloren ging.
 	 */
-	private function touch_lock( $job_id, $token ) {
+	private function touch_lock( $job_id, $token, $phase = null ) {
 		$lock = $this->lock_read();
 
 		if ( ! is_array( $lock ) || empty( $lock['token'] ) || $lock['token'] !== $token ) {
@@ -923,6 +925,11 @@ final class WP_Backup_Api {
 			'host'  => isset( $lock['host'] ) ? $lock['host'] : self::host_name(),
 			'pid'   => isset( $lock['pid'] ) ? $lock['pid'] : getmypid(),
 		);
+
+		$phase = $phase ?? ( $lock['phase'] ?? null );
+		if ( null !== $phase ) {
+			$next['phase'] = $phase;
+		}
 
 		// Geloeschter Lock wird nicht per INSERT wieder angelegt.
 		return $this->cas_option( self::OPTION_LOCK, $lock, $next, false );
@@ -1172,8 +1179,13 @@ final class WP_Backup_Api {
 			return;
 		}
 
-		$heartbeat = function () use ( $job_id, $token ) {
-			if ( ! $this->touch_lock( $job_id, $token ) ) {
+		$heartbeat = function ( $phase ) use ( $job_id, $token ) {
+			$jobs = $this->read_array_option( self::OPTION_JOBS );
+			if ( ! empty( $jobs[ $job_id ]['cancel_requested'] ) ) {
+				throw new RuntimeException( __( 'Backup im WordPress-Admin abgebrochen.', 'wp-backup-api' ) );
+			}
+
+			if ( ! $this->touch_lock( $job_id, $token, $phase ) ) {
 				throw new RuntimeException( 'Lock-Ownership verloren – Runner stoppt.' );
 			}
 		};
@@ -1197,6 +1209,11 @@ final class WP_Backup_Api {
 			$published = $this->publish_with_reconcile( $job_id, $token, $completed );
 
 			if ( false === $published ) {
+				$jobs = $this->read_array_option( self::OPTION_JOBS );
+				if ( ! empty( $jobs[ $job_id ]['cancel_requested'] ) ) {
+					throw new RuntimeException( __( 'Backup im WordPress-Admin abgebrochen.', 'wp-backup-api' ) );
+				}
+
 				throw new RuntimeException( 'Veroeffentlichung sicher fehlgeschlagen – Archiv verworfen.' );
 			}
 
@@ -1650,6 +1667,7 @@ final class WP_Backup_Api {
 				|| 'running' !== $jobs[ $job_id ]['status']
 				|| ! isset( $jobs[ $job_id ]['worker'] )
 				|| $jobs[ $job_id ]['worker'] !== $token
+				|| ( 'completed' === $data['status'] && ! empty( $jobs[ $job_id ]['cancel_requested'] ) )
 			) {
 				$dbh->query( 'ROLLBACK' );
 				return false;
@@ -2426,16 +2444,31 @@ final class WP_Backup_Api {
 			);
 		}
 
-		return new WP_REST_Response( array( 'backup' => self::job_to_response( $job ) ), 200 );
+		$backup             = self::job_to_response( $job );
+		$backup['progress'] = null;
+
+		if ( 'running' === $job['status'] ) {
+			$lock = $this->lock_read();
+			if ( ( $lock['job'] ?? '' ) === $id && ! empty( $lock['ts'] ) ) {
+				$backup['progress'] = array(
+					'phase'             => $lock['phase'] ?? null,
+					'last_heartbeat_at' => (int) $lock['ts'],
+				);
+			}
+		}
+
+		return new WP_REST_Response(
+			array( 'backup' => $backup ),
+			200,
+			array( 'Cache-Control' => 'private, no-store' )
+		);
 	}
 
 	/**
 	 * DELETE /backups/{id}
 	 *
 	 * Entfernt Archiv und Job-Eintrag eines abgeschlossenen Backups.
-	 * Gedanken fuer den n8n-Flow: wird erst nach erfolgreichem Download
-	 * und SHA-256-Bestellung aufgerufen, um das Original auf dem
-	 * Website-Server freizugeben.
+	 * n8n ruft dies nach gepruefter Ablage des Downloads auf der NAS auf.
 	 *
 	 * @param WP_REST_Request $request Request.
 	 *
@@ -2513,6 +2546,9 @@ final class WP_Backup_Api {
 			200
 		);
 	}
+
+	/**
+	 * GET|HEAD /backups/{id}/download
 	 *
 	 * Prueft Job und Datei und markiert die Response; die Bytes werden
 	 * erst in der rest_pre_serve_request-Phase nach den Headern
@@ -2694,6 +2730,63 @@ final class WP_Backup_Api {
 	 * ------------------------------------------------------------------- */
 
 	/**
+	 * Bricht geplante oder nicht mehr laufende Jobs ab und fordert bei
+	 * gehaltener Sperre den Abbruch durch den Worker an.
+	 *
+	 * @param string $job_id Job-ID.
+	 * @return string Feedback-Schluessel fuer die Admin-Seite.
+	 */
+	private function cancel_job( $job_id ) {
+		$lock = $this->open_execution_lock( $job_id, '' );
+
+		try {
+			$saved = $this->mutate_jobs(
+				function ( $jobs ) use ( $job_id, $lock ) {
+					$status = $jobs[ $job_id ]['status'] ?? '';
+
+					if ( 'pending' !== $status && 'running' !== $status ) {
+						return null;
+					}
+
+					if ( 'running' === $status && null === $lock ) {
+						return null; // Ausfuehrungssperre nicht pruefbar.
+					}
+
+					if ( 'running' === $status && false === $lock && ! empty( $jobs[ $job_id ]['cancel_requested'] ) ) {
+						return null; // Anfrage wurde bereits gespeichert.
+					}
+
+					$jobs[ $job_id ]['cancel_requested'] = true;
+
+					if ( 'pending' === $status || is_resource( $lock ) ) {
+						$jobs[ $job_id ]['status']      = 'failed';
+						$jobs[ $job_id ]['finished_at'] = time();
+						$jobs[ $job_id ]['error']       = __( 'Backup im WordPress-Admin abgebrochen.', 'wp-backup-api' );
+					}
+
+					return $jobs;
+				}
+			);
+		} finally {
+			if ( is_resource( $lock ) ) {
+				fclose( $lock );
+			}
+		}
+
+		$job = $this->find_job( $job_id );
+		if ( ! $saved || empty( $job['cancel_requested'] ) ) {
+			return 'job-cancel-failed';
+		}
+
+		if ( 'failed' === $job['status'] ) {
+			wp_clear_scheduled_hook( self::CRON_HOOK, array( $job_id ) );
+			return 'job-cancelled';
+		}
+
+		return 'running' === $job['status'] ? 'job-cancel-requested' : 'job-cancel-failed';
+	}
+
+	/**
 	 * Admin-Handler fuer Schluessel-, Aufbewahrungs- und Job-Aktionen.
 	 */
 	public function handle_admin_post() {
@@ -2742,6 +2835,11 @@ final class WP_Backup_Api {
 				$retention = isset( $_POST['retention'] ) ? absint( wp_unslash( $_POST['retention'] ) ) : 14;
 				update_option( self::OPTION_RETENTION, min( 365, max( 1, $retention ) ) );
 				$redirect .= '&msg=saved';
+				break;
+
+			case 'wp_backup_api_cancel_job':
+				$job_id    = isset( $_POST['job_id'] ) && is_string( $_POST['job_id'] ) ? sanitize_key( wp_unslash( $_POST['job_id'] ) ) : '';
+				$redirect .= '&msg=' . ( $job_id ? $this->cancel_job( $job_id ) : 'job-cancel-failed' );
 				break;
 
 			case 'wp_backup_api_delete_job':
@@ -2889,6 +2987,9 @@ final class WP_Backup_Api {
 			'job-deleted'        => __( 'Backup wurde geloescht.', 'wp-backup-api' ),
 			'job-delete-active'  => __( 'Laufendes oder geplantes Backup kann nicht geloescht werden.', 'wp-backup-api' ),
 			'job-delete-failed'  => __( 'Backup konnte nicht geloescht werden (Archiv oder Eintrag nicht gefunden).', 'wp-backup-api' ),
+			'job-cancelled'      => __( 'Backup wurde abgebrochen.', 'wp-backup-api' ),
+			'job-cancel-requested' => __( 'Abbruch angefordert. Der Worker stoppt am nächsten Prüfpunkt. Falls er bereits beendet wurde, Seite neu laden und erneut auf Abbrechen klicken.', 'wp-backup-api' ),
+			'job-cancel-failed'  => __( 'Backup konnte nicht abgebrochen werden. Es ist nicht mehr aktiv oder die Ausführungssperre konnte nicht geprüft werden.', 'wp-backup-api' ),
 		);
 
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : '';
@@ -2916,7 +3017,7 @@ final class WP_Backup_Api {
 			<h1><?php esc_html_e( 'WP Backup API', 'wp-backup-api' ); ?></h1>
 
 			<?php if ( $msg && isset( $messages[ $msg ] ) ) : ?>
-				<div class="notice notice-success is-dismissible"><p><?php echo esc_html( $messages[ $msg ] ); ?></p></div>
+				<div class="notice <?php echo 'job-cancel-failed' === $msg ? 'notice-error' : 'notice-success'; ?> is-dismissible"><p><?php echo esc_html( $messages[ $msg ] ); ?></p></div>
 			<?php endif; ?>
 
 			<?php if ( $newkey ) : ?>
@@ -2991,6 +3092,10 @@ final class WP_Backup_Api {
 							<?php
 							$response = self::job_to_response( $job );
 							$status   = isset( $labels[ $response['status'] ] ) ? $labels[ $response['status'] ] : $response['status'];
+							$active   = in_array( $response['status'], array( 'pending', 'running' ), true );
+							if ( $active && ! empty( $job['cancel_requested'] ) ) {
+								$status = __( 'Abbruch angefordert', 'wp-backup-api' );
+							}
 							?>
 							<tr>
 								<td><code><?php echo esc_html( substr( $job['id'], 0, 8 ) ); ?></code></td>
@@ -3006,10 +3111,17 @@ final class WP_Backup_Api {
 									<form method="post" style="display:inline;">
 										<?php wp_nonce_field( 'wp-backup-api' ); ?>
 										<input type="hidden" name="job_id" value="<?php echo esc_attr( $job['id'] ); ?>" />
-										<button class="button-link-delete" name="action" value="wp_backup_api_delete_job"
+										<?php if ( $active ) : ?>
+											<button class="button-link-delete" name="action" value="wp_backup_api_cancel_job"
+													onclick="return confirm('<?php echo esc_js( __( 'Dieses Backup abbrechen?', 'wp-backup-api' ) ); ?>');">
+												<?php esc_html_e( 'Abbrechen', 'wp-backup-api' ); ?>
+											</button>
+										<?php else : ?>
+											<button class="button-link-delete" name="action" value="wp_backup_api_delete_job"
 												onclick="return confirm('<?php echo esc_js( __( 'Backup löschen?', 'wp-backup-api' ) ); ?>');">
-											<?php esc_html_e( 'Löschen', 'wp-backup-api' ); ?>
-										</button>
+												<?php esc_html_e( 'Löschen', 'wp-backup-api' ); ?>
+											</button>
+										<?php endif; ?>
 									</form>
 								</td>
 							</tr>

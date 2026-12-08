@@ -64,14 +64,15 @@ class WP_Backup_Api_Archiver {
 	 * Erstellt ein Backup-Archiv für einen Job.
 	 *
 	 * @param string        $job_id    Job-ID.
-	 * @param callable|null $heartbeat wird nach jeder Export-Phase aufgerufen
-	 *                                 (Lock-Heartbeat des Workers).
+	 * @param callable|null $heartbeat Worker-Heartbeat mit optionaler neuer Phase.
 	 *
 	 * @return array{file:string,name:string,bytes:int,checksum:string}
 	 *
 	 * @throws RuntimeException wenn das Archiv nicht vollständig erstellt werden kann.
 	 */
 	public function create( $job_id, ?callable $heartbeat = null ) {
+		$this->beat( $heartbeat, true, 'preparing' );
+
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			throw new RuntimeException( 'PHP-Erweiterung ZipArchive ist nicht verfügbar.' );
 		}
@@ -113,11 +114,13 @@ class WP_Backup_Api_Archiver {
 			throw new RuntimeException( 'ZIP-Archiv konnte nicht geoeffnet werden: ' . $file );
 		}
 
+		$zip_open = true;
 		try {
 			$this->add_root_dirs( $zip );
+			$this->beat( $heartbeat, true, 'database' );
 			$this->add_database( $zip, $real_tmp, $heartbeat );
-			$this->beat( $heartbeat, true );
 
+			$this->beat( $heartbeat, true, 'uploads' );
 			$uploads = wp_get_upload_dir();
 
 			if ( ! empty( $uploads['error'] ) ) {
@@ -126,47 +129,45 @@ class WP_Backup_Api_Archiver {
 
 			if ( ! empty( $uploads['basedir'] ) ) {
 				$this->add_directory( $zip, $uploads['basedir'], 'uploads', $heartbeat );
-				$this->beat( $heartbeat, true );
 			}
 
+			$this->beat( $heartbeat, true, 'plugins' );
 			$this->add_directory( $zip, WP_PLUGIN_DIR, 'plugins', $heartbeat );
-			$this->beat( $heartbeat, true );
 
+			$this->beat( $heartbeat, true, 'themes' );
 			$this->add_directory( $zip, get_theme_root(), 'themes', $heartbeat );
-			$this->beat( $heartbeat, true );
 
+			$this->beat( $heartbeat, true, 'compressing' );
 			if ( true !== $zip->close() ) {
 				throw new RuntimeException( 'ZIP-Archiv konnte nicht geschlossen werden: ' . $file );
 			}
+			$zip_open = false;
 
 			// Kompression kann laenger als die Lock-Frist dauern:
 			// Ownership direkt nach close() bestaetigen.
-			$this->beat( $heartbeat, true );
+			$this->beat( $heartbeat, true, 'checksum' );
+			$this->discard_temp_files();
+
+			$bytes = (int) filesize( $file );
+			if ( $bytes < 1 ) {
+				throw new RuntimeException( 'ZIP-Archiv ist leer: ' . $file );
+			}
+
+			$checksum = hash_file( 'sha256', $file );
+			if ( ! is_string( $checksum ) || '' === $checksum ) {
+				throw new RuntimeException( 'SHA-256-Prüfsumme konnte nicht berechnet werden: ' . $file );
+			}
+
+			// Hashing kann laenger als die Lock-Frist dauern.
+			$this->beat( $heartbeat, true, 'publishing' );
 		} catch ( Throwable $e ) {
-			$this->close_quietly( $zip );
+			if ( $zip_open ) {
+				$this->close_quietly( $zip );
+			}
 			$this->discard_temp_files();
 			$this->unlink_file( $file );
 			throw $e;
 		}
-
-		$this->discard_temp_files();
-
-		$bytes = (int) filesize( $file );
-
-		if ( $bytes < 1 ) {
-			$this->unlink_file( $file );
-			throw new RuntimeException( 'ZIP-Archiv ist leer: ' . $file );
-		}
-
-		$checksum = hash_file( 'sha256', $file );
-
-		if ( ! is_string( $checksum ) || '' === $checksum ) {
-			$this->unlink_file( $file );
-			throw new RuntimeException( 'SHA-256-Prüfsumme konnte nicht berechnet werden: ' . $file );
-		}
-
-		// Hashing kann laenger als die Lock-Frist dauern.
-		$this->beat( $heartbeat, true );
 
 		return array(
 			'file'     => $file,
@@ -872,18 +873,25 @@ class WP_Backup_Api_Archiver {
 	 * @param ZipArchive $zip Archiv.
 	 */
 	private function close_quietly( ZipArchive $zip ) {
-		$zip->close();
+		try {
+			// Keine vorgemerkten Dateien mehr komprimieren.
+			@$zip->unchangeAll();
+			@$zip->close();
+		} catch ( Throwable $e ) {
+			// Ein bereits geschlossenes Archiv nicht nochmals schliessen.
+		}
 	}
 
 	/**
 	 * Ruft den Worker-Heartbeat auf (falls vorhanden); standardmaessig
-	 * gedrosselt auf spaetestens alle 15 Sekunden, damit auch lange
+	 * gedrosselt auf hoechstens einen Aufruf je 15 Sekunden, damit auch lange
 	 * Exportphasen die Lock-Exklusivitaet halten.
 	 *
 	 * @param callable|null $heartbeat Callback.
 	 * @param bool          $force     Drosselung umgehen.
+	 * @param string|null   $phase     Neue Phase, falls sie sich aendert.
 	 */
-	private function beat( $heartbeat, $force = false ) {
+	private function beat( $heartbeat, $force = false, $phase = null ) {
 		if ( ! $heartbeat ) {
 			return;
 		}
@@ -896,7 +904,7 @@ class WP_Backup_Api_Archiver {
 
 		$this->last_beat = $now;
 
-		call_user_func( $heartbeat );
+		call_user_func( $heartbeat, $phase );
 	}
 
 	/**

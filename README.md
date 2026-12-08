@@ -55,6 +55,13 @@ Für lokale HTTP-Tests `WP_BACKUP_API_ALLOW_HTTP` in `wp-config.php` definieren.
 - Der Download-Header `X-WP-Backup-Sha256` enthält die Prüfsumme – erst für
   **abgeschlossene** Backups verfügbar.
 - `Cache-Control: private, no-store` auf dem Download.
+- Der Status-Endpunkt liefert unter `backup.progress` die letzte gemeldete
+  Phase (`preparing`, `database`, `uploads`, `plugins`, `themes`, `compressing`,
+  `checksum`, `publishing`) und `last_heartbeat_at` als Unix-Zeit in Sekunden.
+  n8n kann die Felder bei jedem Statusabruf auswerten. Ohne passenden
+  Worker-Lock ist `progress` `null`; ältere Worker melden ggf. noch keine Phase.
+  Bei blockierenden Schritten wie der ZIP-Kompression kann der Zeitstempel
+  stehen bleiben, obwohl das Backup weiterläuft.
 
 Beispiel:
 
@@ -67,6 +74,11 @@ curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
 ```
 
 ## Backups & Aufbewahrung
+
+- Unter **Einstellungen → WP Backup API → Backups** können geplante und
+  laufende Backups abgebrochen werden. Ein aktiver Worker der Version 1.3.0
+  oder neuer stoppt am nächsten Prüfpunkt; bei freier Ausführungssperre wird
+  der Job sofort beendet. Abbrüche erscheinen in der API als `failed`.
 
 - Inhalt des ZIP: `database.sql` (Konsistenz-Snapshot, Zeichensatz der
   DB-Verbindung), `uploads/`, `plugins/`, `themes/` – die drei Verzeichnisse

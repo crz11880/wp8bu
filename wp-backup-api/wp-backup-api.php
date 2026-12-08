@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       WP Backup API
  * Description:       Sichere REST-API für remote gesteuerte Backups (z. B. n8n): Bearer-Schlüssel-Authentifizierung, ZIP-Archive aus Datenbank und wp-content, SHA-256-Prüfsumme, automatische Aufbewahrung.
- * Version:           1.2.0
+ * Version:           1.3.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Christian Hilgenberg
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'WP_BACKUP_API_VERSION', '1.2.0' );
+define( 'WP_BACKUP_API_VERSION', '1.3.0' );
 define( 'WP_BACKUP_API_PLUGIN_FILE', __FILE__ );
 define( 'WP_BACKUP_API_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 
