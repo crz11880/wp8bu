@@ -3,6 +3,8 @@
 WordPress-Plugin mit sicherer REST-API für remote gesteuerte Backups, gesteuert über einen
 n8n-Workflow. Details und Rollenverteilung: [AGENTS.md](AGENTS.md).
 
+[![Buy Me A Coffee](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://buymeacoffee.com/worklessit)
+
 ## Inhalt
 
 | Pfad | Beschreibung |
