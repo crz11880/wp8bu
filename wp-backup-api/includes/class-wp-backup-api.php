@@ -980,6 +980,7 @@ final class WP_Backup_Api {
 				);
 				if ( 'packages' === $format ) {
 					$jobs[ $job_id ]['wordpress_version'] = get_bloginfo( 'version' );
+					$jobs[ $job_id ]['php_version']       = PHP_VERSION;
 				}
 
 				$schedule_id    = $job_id;
@@ -2555,7 +2556,11 @@ final class WP_Backup_Api {
 		$error  = null;
 		try {
 			$backup = new WP_Backup_API_Package_Backup( new WP_Backup_Api_Archiver(), $id );
-			$result = $backup->step( $job['wordpress_version'], $heartbeat );
+			$result = $backup->step(
+				$job['wordpress_version'] ?? '',
+				$job['php_version'] ?? PHP_VERSION,
+				$heartbeat
+			);
 		} catch ( Throwable $exception ) {
 			$error = $exception;
 		}

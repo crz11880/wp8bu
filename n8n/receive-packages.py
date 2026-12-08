@@ -223,6 +223,12 @@ def restore(backup, destination):
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError("Kein reguläres Manifest gefunden.")
     document = json.loads(manifest.read_text(encoding="utf-8"))
+    print(
+        "Manifest-Versionen: WordPress {}, PHP {}".format(
+            document.get("wordpress_version") or "unbekannt",
+            document.get("php_version") or "unbekannt",
+        )
+    )
     items = list(manifest_files(document))
     for item in items:
         if not matches(backup / item["name"], item):

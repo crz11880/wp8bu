@@ -110,10 +110,11 @@ final class WP_Backup_API_Package_Writer {
 	 *
 	 * @param string $directory         Privates Job-Verzeichnis.
 	 * @param string $wordpress_version WordPress-Version aus dem Job-Start.
+	 * @param string $php_version     PHP-Version aus dem Job-Start.
 	 * @param array  $database          Bytezahl und SHA-256 des SQL-Snapshots.
 	 * @return array|null
 	 */
-	public function manifest( $directory, $wordpress_version, $database ) {
+	public function manifest( $directory, $wordpress_version, $php_version, $database ) {
 		$paths = $this->package_paths( $directory );
 		if ( ! $paths || ! $this->read_checkpoint( end( $paths ) )['done'] ) {
 			return null;
@@ -147,6 +148,7 @@ final class WP_Backup_API_Package_Writer {
 		return array(
 			'format'            => self::FORMAT,
 			'wordpress_version' => $wordpress_version,
+			'php_version'       => $php_version,
 			'database'          => array(
 				'name'   => 'database.sql',
 				'bytes'  => $database['bytes'],

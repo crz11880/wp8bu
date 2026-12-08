@@ -4,7 +4,7 @@ Tags: backup, rest-api, n8n, automation
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.5.1
+Stable tag: 1.5.2
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -37,6 +37,10 @@ Pro Website läuft maximal ein Backup.
 3. *Einstellungen → WP Backup API* öffnen, Schlüssel erzeugen und in n8n hinterlegen.
 
 == Changelog ==
+
+= 1.5.2 =
+* Das Manifest von Paket-Backups enthält zusätzlich die PHP-Version der
+  Quell-Installation (neben der WordPress-Version).
 
 = 1.5.1 =
 * Die automatische Fristlöschung und ihre Einstellung wurden entfernt.

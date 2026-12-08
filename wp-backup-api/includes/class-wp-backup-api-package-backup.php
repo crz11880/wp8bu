@@ -31,10 +31,11 @@ final class WP_Backup_API_Package_Backup {
 	 * Fuehrt einen Schritt aus. Der Aufrufer haelt die Website-Sperre.
 	 *
 	 * @param string   $wordpress_version Beim Job-Start gespeicherte WP-Version.
-	 * @param callable $heartbeat         Abbruchpruefung mit aktueller Phase.
+	 * @param string   $php_version     Beim Job-Start gespeicherte PHP-Version.
+	 * @param callable $heartbeat       Abbruchpruefung mit aktueller Phase.
 	 * @return array Ergebnis; finished ist erst nach Manifest-Publikation wahr.
 	 */
-	public function step( $wordpress_version, callable $heartbeat ) {
+	public function step( $wordpress_version, $php_version, callable $heartbeat ) {
 		if ( is_multisite() ) {
 			throw new RuntimeException( 'Multisite-Installationen werden bisher nicht unterstuetzt.' );
 		}
@@ -86,7 +87,7 @@ final class WP_Backup_API_Package_Backup {
 			}
 
 			$heartbeat( 'publishing' );
-			$document = $writer->manifest( $directory, $wordpress_version, $this->read_json( $index ) );
+			$document = $writer->manifest( $directory, $wordpress_version, $php_version, $this->read_json( $index ) );
 			if ( null === $document ) {
 				throw new RuntimeException( 'Manifest konnte nicht erstellt werden.' );
 			}

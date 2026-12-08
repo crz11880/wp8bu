@@ -108,7 +108,8 @@ python3 n8n/receive-packages.py restore /pfad/zum/backup /pfad/zur/neuen-ablage
 
 Danach `database.sql` in einer Testdatenbank importieren und `uploads`,
 `plugins` und `themes` in die passende WordPress-Testinstallation kopieren.
-Die Core-Version steht im Manifest.
+Die WordPress- und PHP-Version der Quell-Installation stehen im Manifest
+(`wordpress_version`, `php_version`).
 
 - Unter **Einstellungen → WP Backup API → Backups** können geplante und
   laufende Backups abgebrochen werden. Ein aktiver Worker der Version 1.3.0
