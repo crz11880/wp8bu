@@ -50,8 +50,6 @@ while IFS=, read -r site url rest; do
 		fail=1
 		notify "⚠️ WP Backup $site fehlgeschlagen:
 ${out:0:800}"
-	else
-		notify "✅ WP Backup $site: ${out:0:200}"
 	fi
 done < "$CONF/sites.csv"
 

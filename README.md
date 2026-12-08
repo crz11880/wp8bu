@@ -153,7 +153,7 @@ holt verpasste Läufe nach. Die Units und Vorlagen liegen unter `n8n/systemd/`:
 
 | Datei | Zweck |
 |---|---|
-| `wp8bu-run-backups.sh` | Wrapper: arbeitet `sites.csv` sequenziell ab, meldet Erfolg/Fehler per Telegram |
+| `wp8bu-run-backups.sh` | Wrapper: arbeitet `sites.csv` sequenziell ab, meldet Fehler per Telegram (Erfolg bleibt stumm) |
 | `wp8bu-backup.service` | oneshot-Dienst, führt den Wrapper aus (Timeout 4 h) |
 | `wp8bu-backup.timer` | Montag 03:00 (+ zufällige Verzögerung bis 10 min), `Persistent=true` |
 | `sites.csv.example` | eine Zeile pro Website: `site_name,url` |
