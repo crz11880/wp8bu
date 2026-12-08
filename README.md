@@ -191,7 +191,8 @@ CIFS-Quelle per `findmnt`, bevor Daten geschrieben oder bestätigt werden.
 
 > **Hinweis:** Produktiv läuft der paketbasierte Weg über den systemd-Timer
 > (vorheriger Abschnitt). Die n8n-Workflows nutzen den älteren ZIP-Modus und
-> bleiben als alternative Orchestrierung unveröffentlicht.
+> sind auf der Instance **archiviert** (Master und Sub). Der Telegram-Error-
+> Workflow bleibt aktiv und kann beliebigen n8n-Workflows zugewiesen werden.
 
 Es gibt zwei Workflows:
 
