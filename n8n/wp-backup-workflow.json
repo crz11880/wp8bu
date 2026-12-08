@@ -1,0 +1,499 @@
+{
+  "name": "WP Backup – täglicher API-Workflow",
+  "nodes": [
+    {
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        -220
+      ],
+      "parameters": {
+        "content": "## Einrichtung\n\n1. **Workflow-Variable** setzen (Settings → Variables):\n   - `WP_BASE_URL` = `https://deine-domain.de` (Basis-URL der Website)\n   - Falls Variablen im eigenen Tarif fehlen: die URL in den drei HTTP-Nodes direkt eintragen.\n2. **Credential** anlegen: *Header Auth* mit\n   - Name: `Authorization`\n   - Wert: `Bearer wbp_…` (API-Schlüssel aus WordPress → Einstellungen → WP Backup API)\n   und es in den drei HTTP-Nodes zuordnen.\n3. Zeitplan im Trigger anpassen (Default: 03:00).\n4. **Speicherziel:** `/data/backups/` – separates, freigegebenes, verschlüsselt\n   eingebundetes Verzeichnis (Docker-Volume). Compose-Beispiel:\n   ```yaml\n   environment:\n     - N8N_RESTRICT_FILE_ACCESS_TO=/data/backups\n   volumes:\n     - /mnt/verschluesselte-platte/backups:/data/backups\n   ```\n5. Falls `require('crypto')` blockiert wird (auch beim externen Task-Runner /\n   JavaScript-Code-Node): `NODE_FUNCTION_ALLOW_BUILTIN=crypto` setzen.\n\n## Ablauf\n\nBackup starten → alle 30 s Status pollen (nur `pending`/`running`, max. ~60 min)\n→ ZIP laden → SHA-256 der empfangenen Bytes gegen den Header\n`X-WP-Backup-Sha256` prüfen → nach `/data/backups/` speichern.\n`failed`, unbekannter Status oder Fristüberschreitung enden mit Fehler\n(optional zugewiesenen Error-Workflow nutzen)."
+      }
+    },
+    {
+      "id": "trigger",
+      "name": "Täglicher Backup-Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -540,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "start-backup",
+      "name": "Backup starten",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -320,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups",
+        "authentication": "genericCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        },
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "wp-backup-api",
+          "name": "WP Backup API"
+        }
+      }
+    },
+    {
+      "id": "status",
+      "name": "Status abrufen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -100,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups/{{ $json.backup.id }}",
+        "authentication": "genericCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        },
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "wp-backup-api",
+          "name": "WP Backup API"
+        }
+      }
+    },
+    {
+      "id": "is-completed",
+      "name": "Abgeschlossen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-status",
+              "leftValue": "={{ $json.backup.status }}",
+              "rightValue": "completed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "is-active",
+      "name": "Noch aktiv?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "cond-pending",
+              "leftValue": "={{ $json.backup.status }}",
+              "rightValue": "pending",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-running",
+              "leftValue": "={{ $json.backup.status }}",
+              "rightValue": "running",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "is-deadline",
+      "name": "Frist erreicht?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-deadline",
+              "leftValue": "={{ $runIndex }}",
+              "rightValue": 120,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-timeout",
+      "name": "Timeout melden",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "errorMessage": "Backup-Lauf hat die Frist von ~60 Minuten (120 Polls à 30 s) nicht eingehalten."
+      }
+    },
+    {
+      "id": "wait",
+      "name": "Warten (30s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        240
+      ],
+      "parameters": {
+        "resume": "afterUnits",
+        "amount": 30,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "is-failed",
+      "name": "Fehlgeschlagen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-failed",
+              "leftValue": "={{ $json.backup.status }}",
+              "rightValue": "failed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-failed",
+      "name": "Fehler melden",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        560,
+        420
+      ],
+      "parameters": {
+        "errorMessage": "=Backup fehlgeschlagen: {{ $json.backup.error || 'unbekannter Fehler' }}"
+      }
+    },
+    {
+      "id": "error-unknown",
+      "name": "Unbekannter Status",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        560,
+        560
+      ],
+      "parameters": {
+        "errorMessage": "=Unbekannter Backup-Status: {{ $json.backup.status }}"
+      }
+    },
+    {
+      "id": "download",
+      "name": "Backup herunterladen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        -160
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups/{{ $('Status abrufen').item.json.backup.id }}/download",
+        "authentication": "genericCredentialType",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "fullResponse": true
+            }
+          },
+          "timeout": 600000
+        },
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "wp-backup-api",
+          "name": "WP Backup API"
+        }
+      }
+    },
+    {
+      "id": "checksum",
+      "name": "SHA-256 prüfen",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        -160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first();\nconst headers = (item.json && item.json.headers) || {};\nconst expected = String(headers['x-wp-backup-sha256'] || '').toLowerCase();\n\nlet buffer;\ntry {\n  // Funktioniert auch im Dateispeichermodus: liest die Bytes vom Backend.\n  buffer = await this.helpers.getBinaryDataBuffer(0, 'data');\n} catch (e) {\n  throw new Error('Binärdaten \"data\" konnten nicht gelesen werden: ' + e.message);\n}\n\nif (!buffer || !buffer.length) {\n  throw new Error('Keine Binärdaten im Download erhalten.');\n}\n\nif (!expected) {\n  throw new Error('SHA-256-Header (X-WP-Backup-Sha256) fehlt in der Download-Antwort.');\n}\n\nconst crypto = require('crypto');\nconst received = crypto.createHash('sha256').update(buffer).digest('hex');\n\nif (received !== expected) {\n  throw new Error(\n    'Prüfsumme stimmt nicht überein: erwartet ' + expected + ', empfangen ' + received + '.'\n  );\n}\n\nreturn [\n  {\n    json: { checksumOk: true, checksum: received },\n    binary: item.binary,\n  },\n];"
+      }
+    },
+    {
+      "id": "save-file",
+      "name": "Datei speichern",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        780,
+        -160
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/data/backups/wp-backup-{{ $now.format('yyyyLLdd-HHmmss') }}.zip",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Täglicher Backup-Trigger": {
+      "main": [
+        [
+          {
+            "node": "Backup starten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup starten": {
+      "main": [
+        [
+          {
+            "node": "Status abrufen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status abrufen": {
+      "main": [
+        [
+          {
+            "node": "Abgeschlossen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abgeschlossen?": {
+      "main": [
+        [
+          {
+            "node": "Backup herunterladen",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Noch aktiv?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Noch aktiv?": {
+      "main": [
+        [
+          {
+            "node": "Frist erreicht?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fehlgeschlagen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Frist erreicht?": {
+      "main": [
+        [
+          {
+            "node": "Timeout melden",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warten (30s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warten (30s)": {
+      "main": [
+        [
+          {
+            "node": "Status abrufen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fehlgeschlagen?": {
+      "main": [
+        [
+          {
+            "node": "Fehler melden",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unbekannter Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup herunterladen": {
+      "main": [
+        [
+          {
+            "node": "SHA-256 prüfen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SHA-256 prüfen": {
+      "main": [
+        [
+          {
+            "node": "Datei speichern",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

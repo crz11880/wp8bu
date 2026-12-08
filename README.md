@@ -1,0 +1,191 @@
+# WP8BU – WP Backup API
+
+WordPress-Plugin mit sicherer REST-API für remote gesteuerte Backups, gesteuert über einen
+n8n-Workflow. Details und Rollenverteilung: [AGENTS.md](AGENTS.md).
+
+## Inhalt
+
+| Pfad | Beschreibung |
+|---|---|
+| `wp-backup-api/` | WordPress-Plugin |
+| `n8n/wp-backup-workflow.json` | Importierbarer n8n-Workflow |
+| `AGENTS.md` | Projektanweisung (Master: ChatGPT, Slave: Qwen) |
+
+## Plugin installieren
+
+1. `wp-backup-api/` nach `wp-content/plugins/` kopieren und im WP-Admin aktivieren.
+2. **Einstellungen → WP Backup API** öffnen und einen API-Schlüssel erzeugen.
+   Der Klartext wird **nur einmal** in der Antwort der Erzeugungs-Aktion angezeigt;
+   in der Datenbank liegt ausschließlich sein `wp_hash()`.
+
+## API
+
+| Methode | Endpunkt | Zweck |
+|---|---|---|
+| POST | `/wp-json/wp-backup/v1/backups` | Backup starten (idempotent) |
+| GET | `/wp-json/wp-backup/v1/backups` | Backups listen (max. 20, neueste zuerst) |
+| GET | `/wp-json/wp-backup/v1/backups/{id}` | Status (`pending`/`running`/`completed`/`failed`) |
+| GET/HEAD | `/wp-json/wp-backup/v1/backups/{id}/download` | ZIP-Download |
+
+Alle Aufrufe erwarten `Authorization: Bearer <API-Schlüssel>` **und HTTPS**.
+`is_ssl()` wartet Forwarding-Header nicht selbst – vorausgesetzt wird, dass
+**nur der vertrauenswürdige Proxy** das Backend erreicht und er den eingehenden
+`X-Forwarded-Proto`-Header überschreibt. PHP/WordPress muss den Status dann
+setzen. Snippet in `wp-config.php` (vor jeder `is_ssl()`-Prüfung):
+
+```php
+// Hinter TLS-terminierendem Proxy: HTTPS fuer PHP herleiten und
+// clientseitige Forwarding-Header ueberschreiben.
+if ( isset( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) && 'https' === $_SERVER['HTTP_X_FORWARDED_PROTO'] ) {
+	$_SERVER['HTTPS'] = 'on';
+}
+```
+
+Alternativ auf Server-Ebene: Apache `SetEnv HTTPS on` bzw. nginx
+`fastcgi_param HTTPS $https if_not_empty;` (bzw. `proxy_set_header` +
+`fastcgi_param HTTPS on`).
+
+Für lokale HTTP-Tests `WP_BACKUP_API_ALLOW_HTTP` in `wp-config.php` definieren.
+
+- Der Download-Header `X-WP-Backup-Sha256` enthält die Prüfsumme – erst für
+  **abgeschlossene** Backups verfügbar.
+- `Cache-Control: private, no-store` auf dem Download.
+
+Beispiel:
+
+```bash
+curl -X POST https://example.com/wp-json/wp-backup/v1/backups \
+  -H "Authorization: Bearer wbp_…"
+
+curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
+  -H "Authorization: Bearer wbp_…" -o backup.zip
+```
+
+## Backups & Aufbewahrung
+
+- Inhalt des ZIP: `database.sql` (Konsistenz-Snapshot, Zeichensatz der
+  DB-Verbindung), `uploads/`, `plugins/`, `themes/` – die drei Verzeichnisse
+  werden auch bei leerem Inhalt angelegt.
+- **Speicherort:** bevorzugt `wp-content/../wp-backup-api` – bei Standard-
+  Installationen damit **nachweislich außerhalb des Document-Roots**. Der
+  Fallback `wp-content/wp-backup-api` liegt im Docroot und wird nur akzeptiert,
+  wenn die **explizite Freigabe** `WP_BACKUP_API_STORAGE_FALLBACK_OK` in
+  `wp-config.php` gesetzt ist – nach der nachgewiesenen Webserver-Sperre. Die
+  `.htaccess` ist dabei nur Best-Effort-Guard und genügt allein nicht
+  (nginx bzw. Apache mit `AllowOverride None` ignoriert sie); bei nginx
+  zusätzlich absichern, z. B.:
+
+  ```nginx
+  location ^~ /wp-content/wp-backup-api/ { deny all; }
+  ```
+
+  Beide Verzeichnisse erhalten zusätzlich `.htaccess` + `index.php` als Guard.
+
+- Download und Admin-Löschung sind auf reguläre Dateien im Archivverzeichnis
+  begrenzt (kanonische Pfadprüfung).
+- Aufbewahrungsfrist: einstellbar (Default 14 Tage), Cleanup läuft nach jedem
+  Backup **und** zusätzlich wöchentlich per WP-Cron.
+- Maximal 1 paralleles Backup; verwaiste Läufe werden nachgeplant oder auf
+  `failed` gesetzt.
+- **WP-Cron:** Der Start stößt einen Loopback auf `wp-cron.php` an. Hosts, auf
+  denen der Loopback gesperrt ist, brauchen einen echten Cron-Eintrag
+  (`wp-cron.php` mindestens pro Minute) – der Workflow pollt bis ~60 min.
+
+## n8n-Workflow einrichten
+
+1. `n8n/wp-backup-workflow.json` importieren.
+2. Workflow-Variable setzen: `WP_BASE_URL` – z. B. `https://example.com`.
+   (Fehlende Variable im eigenen Tarif? Die URL stattdessen direkt in den drei
+   HTTP-Nodes eintragen.)
+3. **Header-Auth-Credential** anlegen (Name: `Authorization`,
+   Wert: `Bearer wbp_…`) und es in den drei HTTP-Nodes zuordnen.
+4. **Speicherziel:** Default ist `/data/backups/` – ein separates, freigegebenes
+   und verschlüsselt eingebundetes Verzeichnis (Docker-Volume). Für n8n 2.x
+   muss der Pfad zusätzlich per `N8N_RESTRICT_FILE_ACCESS_TO` freigegeben werden:
+
+   ```yaml
+   services:
+     n8n:
+       image: docker.n8n.io/n8nio/n8n
+       environment:
+         - N8N_RESTRICT_FILE_ACCESS_TO=/data/backups
+         - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+       volumes:
+         - /mnt/verschluesselte-platte/backups:/data/backups
+   ```
+
+   Den Node **Datei speichern** bei Bedarf umbiegen.
+5. Falls der Code-Node `require('crypto')` blockiert wird (auch beim externen
+   Task-Runner), `NODE_FUNCTION_ALLOW_BUILTIN=crypto` setzen.
+6. Optional: einen n8n-**Error-Workflow** zuordnen (greift nur, wenn er
+   zugewiesen ist).
+7. Workflow aktivieren. Default-Zeitplan: täglich 03:00.
+
+Ablauf: Backup starten → alle 30 s Status pollen (nur bei `pending`/`running`,
+Frist ~60 min) → ZIP laden → **SHA-256 der empfangenen Bytes gegen den
+Header prüfen** → speichern. `failed`, unbekannter Status oder Fristüberschreitung
+enden mit Fehlermeldung.
+
+## First-Deploy-Checkliste (Staging)
+
+Vor der produktiven Aktivierung auf Staging verifizieren:
+
+1. **Parallele Starts und doppelte Runner:** zwei `POST /backups` direkt
+   hintereinander – es entsteht genau ein Job; ein zweiter Cron-Callback
+   für denselben Job ändert den Status nicht zurück.
+2. **Webzugriff:** das Archiv-URL-Muster direkt im Browser aufrufen –
+   403/404, nicht das Archiv.
+3. **HEAD vs. GET:** `HEAD` liefert Header ohne Body; `GET` ist bytegenau
+   (= Dateigröße laut `Content-Length`, SHA-256 gleich).
+4. **SQL-Restore:** `database.sql` in eine leere Testdatenbank importieren
+   (Zeichensatz wie im Dump-Header) und WordPress gegen diese DB starten.
+5. **n8n-Lauf:** Workflow-Import, ein erfolgreicher Lauf mit Ablage unter
+   `/data/backups/` – und ein bewusst fehlschlagender Prüfsummenvergleich
+   endet mit Fehlermeldung.
+6. **Heartbeat-Robustheit:** Runner-Lauf mit mehreren Heartbeats in derselben
+   Sekunde (Lock-Erneuerung darf nicht als Ownership-Verlust abbrechen) und ein
+   SQL-Export, der länger als das Heartbeat-Intervall läuft (Options-CAS auf
+   getrennter Verbindung).
+7. **Erster Start ohne vorhandene Job- und Lock-Optionen:** frische
+   Installation – `POST /backups` liefert eine ID, die tatsächlich in der
+   Option gespeichert ist und vom Runner verarbeitet wird (CAS-Insert-Pfad,
+   `affected_rows`).
+8. **Verbindungsabbruch beim Commit:** Commit der Veröffentlichung simuliert
+   abbrechen lassen – der Runner prueft den gespeicherten Zustand auf frischer
+   Verbindung, statt das Archiv blind zu verwerfen.
+9. **Worker über die Lock-Frist hinaus:** Die Ausfuehrungssperre ist ein
+   `flock`-Handle im Speicherverzeichnis – gebunden an die konkrete
+   Prozessausführung, bis einschliesslich Veröffentlichung gehalten und bei
+   Prozessabbruch vom OS freigegeben. Auf Staging **beide Fälle** prüfen:
+   ein blockierter, noch laufender Worker bleibt exklusiv (auch über
+   `RUNNING_GRACE` hinaus); ein abgebrochener Job mit weiterlebendem
+   PHP-Prozess gibt den Lauf frei. Zusätzlich das **Fenster vor `running`**
+   prüfen: zweiter Cron-Callback direkt nach Lock-Erwerb darf den frisch
+   erworbenen Lock nicht übernehmen.
+10. **Abgleich nach dem Lauf / zurückgerollter Commit:** den Abgleich
+   direkt nach einem Runner-Lauf prüfen (er läuft erst nach Freigabe der
+   Dateisperre) und einen zurückgerollten Commit **ohne nachfolgenden
+   Start-POST** auflösen lassen – der Cleanup veröffentlicht den offenen
+   Abschluss oder setzt den Job auf `failed` und gibt das Archiv zur
+   bestätigten Löschung frei. Zusätzlich: eine zwischen Auflisten und
+   Sperrerwerb geänderte Vormerkung beachten und einen zurückgerollten
+   Commit mit **fehlendem ZIP** (`failed` statt `completed`). Zusätzlich:
+   bestätigter Hashfehler mit **verweigerter Löschung** (Job steht auf
+   `failed`, Vormerkung bleibt für Löschversuche) und ein vorübergehender
+   Pfadauflösungsfehler bei **auflösbarem Elternverzeichnis**, aber
+   unlesbarem Verzeichnisinhalt – Job, Archiv und Vormerkung bleiben in
+   diesem Fall unverändert.
+
+Bekannte Grenzen: Multisite-Installationen werden bisher abgelehnt
+(Uploads-/Tabellenabgrenzung offen); `GET /backups` listet maximal 20 Einträge.
+Voraussetzung: transaktionale Options-Tabelle (InnoDB) – die atomare
+Veröffentlichung von Lock und Job-Store nutzt `START TRANSACTION` und
+`SELECT … FOR UPDATE`. Die Ausfuehrungssperre (`flock` auf einer
+gemeinschaftlichen Sperrdatei pro Website, mit Ausfuehrungs-Identität in
+der Datei) verlangt bei mehreren Hosts denselben stabilen Pfad auf einem
+Dateisystem mit hostübergreifend wirksamem `flock` (z. B. NFS mit korrektem
+Locking); ohne prüfbare Sperre wird nichts übernommen. Die Sperr-Datei
+liegt standardmäßig in `WP_CONTENT_DIR` und über
+`WP_BACKUP_API_LOCK_PATH` (oder die Option `wp_backup_api_lock_path`) auf
+einen stabilen, separat festgelegten Pfad – unabhängig vom
+Archivverzeichnis.
