@@ -1,0 +1,10 @@
+[Unit]
+Description=Woechentliches WP-Backup (Montag 03:00, verspaetete Nachhole)
+
+[Timer]
+OnCalendar=Mon *-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

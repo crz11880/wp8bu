@@ -36,7 +36,8 @@ Status pollen → Archiv laden → Prüfsumme prüfen → verschlüsselte Ablage
 - Ablage außerhalb des Web-Roots (`wp-content/../wp-backup-api`, Fallback `wp-content/wp-backup-api`)
 - Keine Fristlöschung auf WordPress; drei vollständige Stände pro Website auf der NAS,
   max. 1 paralleles Backup, SHA-256-Prüfsumme
-- n8n-Workflow als importierbares JSON unter `n8n/`
+- n8n-Workflow als importierbares JSON unter `n8n/`; produktiv ist zudem der
+  paketbasierte Weg: systemd-Timer + `receive-packages.py` auf dem Backup-Host
 
 ## Struktur
 
@@ -50,6 +51,8 @@ n8n/
   wp-backup-workflow.json  Importierbarer n8n-Sub-Workflow (pro Seite)
   wp-backup-master.json    Importierbarer n8n-Master-Workflow (Multi-Sites, Daten-Tabelle wp_sites)
   wp-backup-error-alarm.json Error-Workflow (Telegram-Meldung bei Fehlläufen)
+  receive-packages.py      Paket-Empfänger (Transfer + Restore, produktiv)
+  systemd/                   Wrapper + Timer-Units für die wöchentliche Ausführung
 AGENTS.md           Diese Datei
 README.md           Install + n8n-Setup
 ```

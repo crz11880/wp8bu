@@ -53,6 +53,13 @@ class WordPress:
 
 
 def verify_mount(mount, source):
+    try:
+        # Verzeichnis-Inhalt lesen: löst bei abgelaufener systemd-Automount-
+        # Frist (timeout) das erneute Einhängen aus; ein bloßes stat() auf
+        # den Mountpoint selbst tut das nicht.
+        os.listdir(mount)
+    except OSError as error:
+        raise RuntimeError(f"NAS-Mountpoint nicht zugänglich: {error}") from error
     output = subprocess.run(
         ["findmnt", "-rn", "-t", "cifs", "-o", "SOURCE", "--mountpoint", str(mount)],
         check=True, capture_output=True, text=True,
@@ -287,8 +294,7 @@ def main():
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.site) or args.timeout <= 0:
         parser.error("Ungültiger Website-Ordner oder Timeout.")
 
-    args.mount.stat()  # systemd-Automount auslösen
-    mount = args.mount.resolve(strict=True)
+    mount = args.mount.resolve(strict=True)  # Einhängen erfolgt via verify_mount
 
     def check_mount():
         verify_mount(mount, args.source)

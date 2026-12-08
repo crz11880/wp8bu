@@ -145,7 +145,53 @@ Die Core-Version steht im Manifest.
   denen der Loopback gesperrt ist, brauchen einen echten Cron-Eintrag
   (`wp-cron.php` mindestens pro Minute) – der Workflow pollt bis ~60 min.
 
+## Automatisierung per systemd-Timer (produktiv im Einsatz)
+
+Der Backup-Lauf läuft unabhängig von n8n auf dem Backup-Host (n8nbrain) als
+**systemd-user-Timer** – einfache Abhängigkeiten, Journal-Log, `Persistent=true`
+holt verpasste Läufe nach. Die Units und Vorlagen liegen unter `n8n/systemd/`:
+
+| Datei | Zweck |
+|---|---|
+| `wp8bu-run-backups.sh` | Wrapper: arbeitet `sites.csv` sequenziell ab, meldet Erfolg/Fehler per Telegram |
+| `wp8bu-backup.service` | oneshot-Dienst, führt den Wrapper aus (Timeout 4 h) |
+| `wp8bu-backup.timer` | Montag 03:00 (+ zufällige Verzögerung bis 10 min), `Persistent=true` |
+| `sites.csv.example` | eine Zeile pro Website: `site_name,url` |
+| `config.sh.example` | `MOUNT` und `CIFS_SOURCE` des NAS-Ziels |
+
+Einrichtung auf dem Host:
+
+```sh
+# Dateien ablegen
+install -Dm700 wp8bu-run-backups.sh ~/.local/bin/wp8bu-run-backups.sh
+install -Dm644 wp8bu-backup.service ~/.config/systemd/user/wp8bu-backup.service
+install -Dm644 wp8bu-backup.timer  ~/.config/systemd/user/wp8bu-backup.timer
+# Konfiguration (einmalig, echte Werte)
+mkdir -m700 -p ~/.config/wp8bu
+#  ~/.config/wp8bu/sites.csv   → puzzles-brilon-de,https://…
+#  ~/.config/wp8bu/config.sh    → MOUNT=… + CIFS_SOURCE=…
+#  ~/.config/wp8bu/chat_id      → Telegram-Chat-ID
+#  ~/.wp8bu_key                 → Bearer-Schlüssel (WP Backup API)
+#  ~/.config/jarvis-telegram/token
+# Start
+systemctl --user daemon-reload
+systemctl --user enable --now wp8bu-backup.timer
+```
+
+Dauerhaft auch ohne angemeldete Sitzung: `sudo loginctl enable-linger <user>`.
+Logs: `journalctl --user -u wp8bu-backup.service`. Jede Seite meldet Erfolg oder
+Fehler per Telegram (gekürzt); der Fehlerfall enthält den letzten Ausgabenabschnitt.
+
+**Wichtig bei CIFS-Automount:** Der Mount wird vom Kernel nach der Idle-Frist
+(`timeout=300`) depaketiert. Der Empfänger löst das erneute Einhängen über einen
+Verzeichnis-Read aus (`verify_mount`) und prüft danach zwingend die
+CIFS-Quelle per `findmnt`, bevor Daten geschrieben oder bestätigt werden.
+
 ## n8n-Workflows einrichten (Multi-Site)
+
+> **Hinweis:** Produktiv läuft der paketbasierte Weg über den systemd-Timer
+> (vorheriger Abschnitt). Die n8n-Workflows nutzen den älteren ZIP-Modus und
+> bleiben als alternative Orchestrierung unveröffentlicht.
 
 Es gibt zwei Workflows:
 

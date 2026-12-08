@@ -1,0 +1,8 @@
+[Unit]
+Description=WP Backup API – woechentliche Paketbackups auf die NAS
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wp8bu-run-backups.sh
+TimeoutStartSec=4h
+Nice=10

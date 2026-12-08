@@ -1,0 +1,3 @@
+# NAS-Einhaengung fuer die Backup-Ablage (Werte ohne Anfuehrungszeichen).
+MOUNT=/mnt/wordpress-backups
+CIFS_SOURCE=//nas.example.com/wordpress-backups
