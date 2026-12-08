@@ -4,7 +4,7 @@ Tags: backup, rest-api, n8n, automation
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.1.0
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -34,6 +34,10 @@ Fallback `wp-content/wp-backup-api`) und nach der Aufbewahrungsfrist
 3. *Einstellungen → WP Backup API* öffnen, Schlüssel erzeugen und in n8n hinterlegen.
 
 == Changelog ==
+
+= 1.1.0 =
+* GitHub-Updater: prüft automatisch auf neuere Versionen (GitHub-Releases) und
+  bietet sie im normalen WP-Aktualisierungen-Bildschirm an.
 
 = 1.0.0 =
 * Erstversion: REST-API, Bearer-Auth, ZIP-Backups, Aufbewahrung, Admin-UI.
