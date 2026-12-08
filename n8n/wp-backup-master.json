@@ -1,0 +1,182 @@
+{
+  "name": "WP Backup – Multi-Sites (Master)",
+  "nodes": [
+    {
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -780,
+        -240
+      ],
+      "parameters": {
+        "content": "## WP Backup – Multi-Sites (Master)\n\nSeitenverwaltung über die n8n **Daten-Tabelle `wp_sites`** mit den Spalten\n`site_name` (nur Buchstaben/Zahlen/Bindestriche), `base_url`, `enabled`.\n\n1. Daten-Tabelle `wp_sites` mit einer Zeile pro WordPress-Seite pflegen.\n2. Im Node **Backup pro Seite aufrufen** den importierten Sub-Workflow\n   *WP Backup – Backup pro Seite (Sub)* auswählen.\n3. Zeitplan anpassen (Default: 03:00).\n\n## Ablauf\n\nZeitplan → alle aktiven Seiten laden → sequenziell pro Seite:\nNAS-Ordner `/data/backups/<site_name>/` anlegen → Sub-Workflow aufrufen\n(Backup starten, pollens, Download, SHA-256-Prüfung, Ablage).\nEin fehlgeschlagenes blockiert die übrigen Seiten nicht\n(siehe Ausführungen; optional Error-Workflow zuweisen)."
+      }
+    },
+    {
+      "id": "schedule",
+      "name": "Täglicher Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -560,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "load-sites",
+      "name": "Website-Liste laden",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -340,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "wp_sites"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "enabled",
+              "condition": "eq",
+              "keyValue": "true"
+            }
+          ]
+        },
+        "returnAll": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "site-loop",
+      "name": "Seiten-Schleife",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -120,
+        0
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "mkdir-site",
+      "name": "NAS-Ordner anlegen",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        100,
+        160
+      ],
+      "parameters": {
+        "command": "=mkdir -p \"/data/backups/{{ $json.site_name }}\"",
+        "options": {}
+      }
+    },
+    {
+      "id": "call-sub",
+      "name": "Backup pro Seite aufrufen",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        320,
+        160
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "A3MXrJDciHzQz80X"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    }
+  ],
+  "connections": {
+    "Täglicher Trigger": {
+      "main": [
+        [
+          {
+            "node": "Website-Liste laden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Website-Liste laden": {
+      "main": [
+        [
+          {
+            "node": "Seiten-Schleife",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seiten-Schleife": {
+      "main": [
+        [],
+        [
+          {
+            "node": "NAS-Ordner anlegen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NAS-Ordner anlegen": {
+      "main": [
+        [
+          {
+            "node": "Backup pro Seite aufrufen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup pro Seite aufrufen": {
+      "main": [
+        [
+          {
+            "node": "Seiten-Schleife",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

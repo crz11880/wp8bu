@@ -10,7 +10,8 @@ n8n-Workflow. Details und Rollenverteilung: [AGENTS.md](AGENTS.md).
 | Pfad | Beschreibung |
 |---|---|
 | `wp-backup-api/` | WordPress-Plugin |
-| `n8n/wp-backup-workflow.json` | Importierbarer n8n-Workflow |
+| `n8n/wp-backup-workflow.json` | Importierbarer n8n-Sub-Workflow (eine Seite) |
+| `n8n/wp-backup-master.json` | Importierbarer n8n-Master-Workflow (Multi-Site, Daten-Tabelle `wp_sites`) |
 | `AGENTS.md` | Projektanweisung (Master: ChatGPT, Slave: Qwen) |
 
 ## Plugin installieren
@@ -93,17 +94,30 @@ curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
   denen der Loopback gesperrt ist, brauchen einen echten Cron-Eintrag
   (`wp-cron.php` mindestens pro Minute) – der Workflow pollt bis ~60 min.
 
-## n8n-Workflow einrichten
+## n8n-Workflows einrichten (Multi-Site)
 
-1. `n8n/wp-backup-workflow.json` importieren.
-2. Workflow-Variable setzen: `WP_BASE_URL` – z. B. `https://example.com`.
-   (Fehlende Variable im eigenen Tarif? Die URL stattdessen direkt in den drei
-   HTTP-Nodes eintragen.)
+Es gibt zwei Workflows:
+
+- **Master** (`n8n/wp-backup-master.json`): Zeitplan, lädt die aktiven Seiten aus
+  der n8n-**Daten-Tabelle `wp_sites`** und ruft pro Seite sequenziell den Sub-Workflow auf.
+- **Sub** (`n8n/wp-backup-workflow.json`): sichert eine einzelne Seite
+  (Start → Poll → Download → SHA-256-Prüfung → Ablage unter `/data/backups/<site_name>/`).
+
+Daten-Tabelle `wp_sites` mit drei Spalten anlegen: `site_name`
+(nur Buchstaben/Zahlen/Bindestriche, wird Ordnername auf dem Speicherziel),
+`base_url` (z. B. `https://example.com`), `enabled` (Boolean).
+Eine Zeile pro Website – neue Seiten sind damit ohne neuen Workflow gesichert.
+
+1. Beide JSON-Dateien importieren.
+2. Im Master-Node **Backup pro Seite aufrufen** den importierten Sub-Workflow auswählen.
 3. **Header-Auth-Credential** anlegen (Name: `Authorization`,
-   Wert: `Bearer wbp_…`) und es in den drei HTTP-Nodes zuordnen.
+   Wert: `Bearer wbp_…`) und es in den drei HTTP-Nodes des Sub-Workflows zuordnen.
+   Der Schlüssel kann für alle Seiten identisch sein; er wird in WordPress
+   unter *Einstellungen → WP Backup API* erzeugt.
 4. **Speicherziel:** Default ist `/data/backups/` – ein separates, freigegebenes
-   und verschlüsselt eingebundetes Verzeichnis (Docker-Volume). Für n8n 2.x
-   muss der Pfad zusätzlich per `N8N_RESTRICT_FILE_ACCESS_TO` freigegeben werden:
+   und verschlüsselt eingebundetes Verzeichnis (Docker-Volume). Der Master legt
+   pro Seite den Unterordner an. Für n8n 2.x muss der Pfad zusätzlich per
+   `N8N_RESTRICT_FILE_ACCESS_TO` freigegeben werden:
 
    ```yaml
    services:
@@ -116,12 +130,14 @@ curl https://example.com/wp-json/wp-backup/v1/backups/<id>/download \
          - /mnt/verschluesselte-platte/backups:/data/backups
    ```
 
-   Den Node **Datei speichern** bei Bedarf umbiegen.
+   Die Nodes **NAS-Ordner anlegen** (Master) und **Datei speichern** (Sub) bei
+   Bedarf umbiegen.
 5. Falls der Code-Node `require('crypto')` blockiert wird (auch beim externen
    Task-Runner), `NODE_FUNCTION_ALLOW_BUILTIN=crypto` setzen.
 6. Optional: einen n8n-**Error-Workflow** zuordnen (greift nur, wenn er
-   zugewiesen ist).
-7. Workflow aktivieren. Default-Zeitplan: täglich 03:00.
+   zugewiesen ist). Im Master blockiert ein fehlschlagendes Backup nicht die
+   übrigen Seiten (Fehler-Ausgang beachten).
+7. Master aktivieren. Default-Zeitplan: täglich 03:00.
 
 Ablauf: Backup starten → alle 30 s Status pollen (nur bei `pending`/`running`,
 Frist ~60 min) → ZIP laden → **SHA-256 der empfangenen Bytes gegen den

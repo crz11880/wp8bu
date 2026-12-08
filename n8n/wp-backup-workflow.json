@@ -1,5 +1,5 @@
 {
-  "name": "WP Backup – täglicher API-Workflow",
+  "name": "WP Backup – Backup pro Seite (Sub)",
   "nodes": [
     {
       "id": "sticky-note",
@@ -11,27 +11,20 @@
         -220
       ],
       "parameters": {
-        "content": "## Einrichtung\n\n1. **Workflow-Variable** setzen (Settings → Variables):\n   - `WP_BASE_URL` = `https://deine-domain.de` (Basis-URL der Website)\n   - Falls Variablen im eigenen Tarif fehlen: die URL in den drei HTTP-Nodes direkt eintragen.\n2. **Credential** anlegen: *Header Auth* mit\n   - Name: `Authorization`\n   - Wert: `Bearer wbp_…` (API-Schlüssel aus WordPress → Einstellungen → WP Backup API)\n   und es in den drei HTTP-Nodes zuordnen.\n3. Zeitplan im Trigger anpassen (Default: 03:00).\n4. **Speicherziel:** `/data/backups/` – separates, freigegebenes, verschlüsselt\n   eingebundetes Verzeichnis (Docker-Volume). Compose-Beispiel:\n   ```yaml\n   environment:\n     - N8N_RESTRICT_FILE_ACCESS_TO=/data/backups\n   volumes:\n     - /mnt/verschluesselte-platte/backups:/data/backups\n   ```\n5. Falls `require('crypto')` blockiert wird (auch beim externen Task-Runner /\n   JavaScript-Code-Node): `NODE_FUNCTION_ALLOW_BUILTIN=crypto` setzen.\n\n## Ablauf\n\nBackup starten → alle 30 s Status pollen (nur `pending`/`running`, max. ~60 min)\n→ ZIP laden → SHA-256 der empfangenen Bytes gegen den Header\n`X-WP-Backup-Sha256` prüfen → nach `/data/backups/` speichern.\n`failed`, unbekannter Status oder Fristüberschreitung enden mit Fehler\n(optional zugewiesenen Error-Workflow nutzen)."
+        "content": "## Einrichtung (Sub-Workflow)\n\nWird vom Master-Workflow **WP Backup – Multi-Sites** aufgerufen und erwartet\npro Aufruf ein Item mit `site_name` und `base_url` (aus der Daten-Tabelle `wp_sites`).\n\n1. **Credential** *Header Auth* `WP Backup API`:\n   - Name: `Authorization`\n   - Wert: `Bearer wbp_…` (gemeinsamer API-Schlüssel, erzeugt in WordPress →\n     Einstellungen → WP Backup API; kann für alle Seiten identisch sein)\n2. **Speicherziel:** `/data/backups/<site_name>/` – Docker-Volume, verschlüsselt\n   eingebunden; `N8N_RESTRICT_FILE_ACCESS_TO=/data/backups` gesetzt lassen.\n   Der Master legt den Unterordner pro Seite an.\n3. Falls `require('crypto')` blockiert wird (externer Task-Runner /\n   JavaScript-Code-Node): `NODE_FUNCTION_ALLOW_BUILTIN=crypto` setzen.\n\n## Ablauf\n\nBackup starten → alle 30 s Status pollen (nur `pending`/`running`, max. ~60 min)\n→ ZIP laden → SHA-256 der empfangenen Bytes gegen den Header\n`X-WP-Backup-Sha256` prüfen → nach `/data/backups/<site_name>/` speichern.\n`failed`, unbekannter Status oder Fristüberschreitung enden mit Fehler\n(optional zugewiesenen Error-Workflow nutzen)."
       }
     },
     {
       "id": "trigger",
-      "name": "Täglicher Backup-Trigger",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
+      "name": "Backup-Auftrag",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
       "position": [
         -540,
         0
       ],
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "cronExpression",
-              "expression": "0 3 * * *"
-            }
-          ]
-        }
+        "inputSource": "passthrough"
       }
     },
     {
@@ -45,7 +38,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups",
+        "url": "={{ $json.base_url }}/wp-json/wp-backup/v1/backups",
         "authentication": "genericCredentialType",
         "sendHeaders": true,
         "headerParameters": {
@@ -79,7 +72,7 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups/{{ $json.backup.id }}",
+        "url": "={{ $('Backup-Auftrag').first().json.base_url }}/wp-json/wp-backup/v1/backups/{{ $json.backup.id }}",
         "authentication": "genericCredentialType",
         "sendHeaders": true,
         "headerParameters": {
@@ -300,7 +293,7 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "={{ $vars.WP_BASE_URL }}/wp-json/wp-backup/v1/backups/{{ $('Status abrufen').item.json.backup.id }}/download",
+        "url": "={{ $('Backup-Auftrag').first().json.base_url }}/wp-json/wp-backup/v1/backups/{{ $('Status abrufen').item.json.backup.id }}/download",
         "authentication": "genericCredentialType",
         "options": {
           "response": {
@@ -345,14 +338,14 @@
       ],
       "parameters": {
         "operation": "write",
-        "fileName": "=/data/backups/wp-backup-{{ $now.format('yyyyLLdd-HHmmss') }}.zip",
+        "fileName": "=/data/backups/{{ $('Backup-Auftrag').first().json.site_name }}/wp-backup-{{ $now.format('yyyyLLdd-HHmmss') }}.zip",
         "dataPropertyName": "data",
         "options": {}
       }
     }
   ],
   "connections": {
-    "Täglicher Backup-Trigger": {
+    "Backup-Auftrag": {
       "main": [
         [
           {

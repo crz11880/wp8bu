@@ -46,7 +46,8 @@ wp-backup-api/     WordPress-Plugin
   includes/class-wp-backup-api-archiver.php  DB-Export, ZIP, Prüfsumme, Cleanup
   readme.txt
 n8n/
-  wp-backup-workflow.json  Importierbarer n8n-Workflow
+  wp-backup-workflow.json  Importierbarer n8n-Sub-Workflow (pro Seite)
+  wp-backup-master.json    Importierbarer n8n-Master-Workflow (Multi-Sites, Daten-Tabelle wp_sites)
 AGENTS.md           Diese Datei
 README.md           Install + n8n-Setup
 ```
