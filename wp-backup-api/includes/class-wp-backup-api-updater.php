@@ -89,17 +89,25 @@ class WP_Backup_API_Updater {
 		$installed = (string) $transient->checked[ self::BASENAME ];
 		$release   = $this->latest_release();
 
-		if ( empty( $release ) || version_compare( $release['version'], $installed, '<=' ) ) {
+		if ( empty( $release ) ) {
 			return $transient;
 		}
 
-		$transient->response[ self::BASENAME ] = (object) array(
+		$update = (object) array(
 			'slug'        => self::PLUGIN_SLUG,
 			'plugin'      => self::BASENAME,
 			'new_version' => $release['version'],
 			'url'         => $release['url'],
 			'package'     => $release['package'],
 		);
+
+		if ( version_compare( $release['version'], $installed, '>' ) ) {
+			$transient->response[ self::BASENAME ] = $update;
+			unset( $transient->no_update[ self::BASENAME ] );
+		} else {
+			$transient->no_update[ self::BASENAME ] = $update;
+			unset( $transient->response[ self::BASENAME ] );
+		}
 
 		return $transient;
 	}
