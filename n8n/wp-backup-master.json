@@ -28,7 +28,7 @@
           "interval": [
             {
               "field": "cronExpression",
-              "expression": "0 3 * * *"
+              "expression": "0 3 * * 1"
             }
           ]
         }
@@ -164,6 +164,13 @@
     },
     "Backup pro Seite aufrufen": {
       "main": [
+        [
+          {
+            "node": "Seiten-Schleife",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Seiten-Schleife",

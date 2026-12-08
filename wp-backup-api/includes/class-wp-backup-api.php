@@ -2318,12 +2318,24 @@ final class WP_Backup_Api {
 			self::REST_NAMESPACE,
 			'/backups/(?P<id>[A-Za-z0-9\-]+)',
 			array(
-				'methods'             => WP_REST_Server::READABLE,
-				'callback'            => array( $this, 'route_status' ),
-				'permission_callback' => array( $this, 'permission_callback' ),
-				'args'                => array(
-					'id' => array(
-						'sanitize_callback' => 'sanitize_key',
+				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'route_status' ),
+					'permission_callback' => array( $this, 'permission_callback' ),
+					'args'                => array(
+						'id' => array(
+							'sanitize_callback' => 'sanitize_key',
+						),
+					),
+				),
+				array(
+					'methods'             => WP_REST_Server::DELETABLE,
+					'callback'            => array( $this, 'route_delete' ),
+					'permission_callback' => array( $this, 'permission_callback' ),
+					'args'                => array(
+						'id' => array(
+							'sanitize_callback' => 'sanitize_key',
+						),
 					),
 				),
 			)
@@ -2418,7 +2430,89 @@ final class WP_Backup_Api {
 	}
 
 	/**
-	 * GET|HEAD /backups/{id}/download
+	 * DELETE /backups/{id}
+	 *
+	 * Entfernt Archiv und Job-Eintrag eines abgeschlossenen Backups.
+	 * Gedanken fuer den n8n-Flow: wird erst nach erfolgreichem Download
+	 * und SHA-256-Bestellung aufgerufen, um das Original auf dem
+	 * Website-Server freizugeben.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function route_delete( $request ) {
+		$url_params = $request->get_url_params();
+		$id         = isset( $url_params['id'] ) ? sanitize_key( $url_params['id'] ) : '';
+		$job        = $id ? $this->find_job( $id ) : null;
+
+		if ( ! $job ) {
+			return new WP_Error(
+				'wp_backup_api_not_found',
+				__( 'Backup nicht gefunden.', 'wp-backup-api' ),
+				array( 'status' => 404 )
+			);
+		}
+
+		if ( in_array( $job['status'], array( 'pending', 'running' ), true ) ) {
+			return new WP_Error(
+				'wp_backup_api_not_ready',
+				__( 'Backup laeuft noch – geloescht werden kann erst nach Abschluss.', 'wp-backup-api' ),
+				array( 'status' => 409 )
+			);
+		}
+
+		$file        = isset( $job['file'] ) ? $job['file'] : '';
+		$file_result = 'missing';
+
+		if ( $file ) {
+			try {
+				$archiver    = new WP_Backup_Api_Archiver();
+				$file_result = $archiver->delete_archive( $file );
+			} catch ( Throwable $e ) {
+				return new WP_Error(
+					'wp_backup_api_delete_failed',
+					__( 'Archiv konnte nicht geloescht werden.', 'wp-backup-api' ),
+					array( 'status' => 500 )
+				);
+			}
+
+			if ( 'deleted' !== $file_result && 'missing' !== $file_result ) {
+				return new WP_Error(
+					'wp_backup_api_delete_failed',
+					__( 'Archiv konnte nicht geloescht werden (' . $file_result . ').', 'wp-backup-api' ),
+					array( 'status' => 500 )
+				);
+			}
+		}
+
+		$removed = $this->mutate_jobs(
+			function ( $jobs ) use ( $id ) {
+				if ( ! isset( $jobs[ $id ] ) ) {
+					return null;
+				}
+				unset( $jobs[ $id ] );
+				return $jobs;
+			}
+		);
+
+		if ( false === $removed ) {
+			return new WP_Error(
+				'wp_backup_api_store_busy',
+				__( 'Job-Store konnte nicht geschrieben werden – bitte erneut versuchen.', 'wp-backup-api' ),
+				array( 'status' => 500 )
+			);
+		}
+
+		return new WP_REST_Response(
+			array(
+				'deleted'     => true,
+				'id'          => $id,
+				'file_result' => $file_result,
+			),
+			200
+		);
+	}
 	 *
 	 * Prueft Job und Datei und markiert die Response; die Bytes werden
 	 * erst in der rest_pre_serve_request-Phase nach den Headern

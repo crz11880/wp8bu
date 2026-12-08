@@ -1,0 +1,95 @@
+{
+  "name": "WP Backup – Telegram-Alarm",
+  "nodes": [
+    {
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -220
+      ],
+      "parameters": {
+        "content": "## Telegram-Alarm für WP Backup\n\nWird als **Error-Workflow** im Master- und Sub-Workflow\n(*WP Backup – Multi-Sites (Master)* bzw. *WP Backup – Backup pro Seite (Sub)*)\nzugewiesen und sendet bei fehlgeschlagenen Läufen eine Meldung per Telegram.\n\n1. **Credential** `Jarvis Telegram` (Telegram API) hinterlegen – Bot-Token wie im\n   Jarvis-Dienst (`~/.config/jarvis-telegram/token`).\n2. **Chat-ID** im Telegram-Node eintragen (Jarvis sendet sie auf `/id`).\n3. Workflow **aktivieren** (veröffentlichen), dann in Master und Sub unter\n   Settings → Error Workflow auswählen."
+      }
+    },
+    {
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -340,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "build-text",
+      "name": "Alarmtext bauen",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst wf = item.workflow || {};\nconst ex = item.execution || {};\nconst err = (ex.error && (ex.error.message || ex.error.description)) || 'Unbekannter Fehler';\n\nlet site = '';\ntry {\n  const td = ex.triggerData;\n  if (Array.isArray(td) && td.length && td[0].json && td[0].json.site_name) {\n    site = td[0].json.site_name;\n  } else if (td && td.site_name) {\n    site = td.site_name;\n  }\n} catch (e) { /* triggerData je nach Modus unterschiedlich strukturiert */ }\n\nconst lines = ['⚠️ WP Backup: Fehler'];\nif (site) lines.push('Seite: ' + site);\nlines.push('Workflow: ' + (wf.name || 'unbekannt'));\nif (ex.lastNodeExecuted) lines.push('Letzter Node: ' + ex.lastNodeExecuted);\nlines.push('', 'Fehler: ' + err);\nif (ex.url) lines.push('', 'Ausführung: ' + ex.url);\n\nreturn [{ json: { text: lines.join('\\n') } }];"
+      }
+    },
+    {
+      "id": "telegram-send",
+      "name": "Telegram senden",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "DEINE_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "options": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "jarvis-telegram",
+          "name": "Jarvis Telegram"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Alarmtext bauen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alarmtext bauen": {
+      "main": [
+        [
+          {
+            "node": "Telegram senden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {}
+}

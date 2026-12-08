@@ -342,6 +342,51 @@
         "dataPropertyName": "data",
         "options": {}
       }
+    },
+    {
+      "id": "nas-retention",
+      "name": "NAS-Aufräumen (3 behalten)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -160
+      ],
+      "parameters": {
+        "command": "=dir=\"/data/backups/{{ $('Backup-Auftrag').first().json.site_name }}\"; cd \"$dir\" && ls -1t *.zip 2>/dev/null | tail -n +4 | while read -r f; do rm -f -- \"$f\"; done; echo \"verbleibend:\"; ls -1t \"$dir\" | head",
+        "options": {}
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "delete-wp",
+      "name": "Original auf Website löschen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        -160
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Backup-Auftrag').first().json.base_url }}/wp-json/wp-backup/v1/backups/{{ $('Status abrufen').item.json.backup.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "wp-backup-api",
+          "name": "WP Backup API"
+        }
+      }
     }
   ],
   "connections": {
@@ -477,6 +522,28 @@
         [
           {
             "node": "Datei speichern",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Datei speichern": {
+      "main": [
+        [
+          {
+            "node": "NAS-Aufräumen (3 behalten)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NAS-Aufräumen (3 behalten)": {
+      "main": [
+        [
+          {
+            "node": "Original auf Website löschen",
             "type": "main",
             "index": 0
           }

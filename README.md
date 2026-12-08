@@ -12,6 +12,7 @@ n8n-Workflow. Details und Rollenverteilung: [AGENTS.md](AGENTS.md).
 | `wp-backup-api/` | WordPress-Plugin |
 | `n8n/wp-backup-workflow.json` | Importierbarer n8n-Sub-Workflow (eine Seite) |
 | `n8n/wp-backup-master.json` | Importierbarer n8n-Master-Workflow (Multi-Site, Daten-Tabelle `wp_sites`) |
+| `n8n/wp-backup-error-alarm.json` | Error-Workflow: Telegram-Meldung bei fehlgeschlagenen Läufen |
 | `AGENTS.md` | Projektanweisung (Master: ChatGPT, Slave: Qwen) |
 
 ## Plugin installieren
@@ -29,6 +30,7 @@ n8n-Workflow. Details und Rollenverteilung: [AGENTS.md](AGENTS.md).
 | GET | `/wp-json/wp-backup/v1/backups` | Backups listen (max. 20, neueste zuerst) |
 | GET | `/wp-json/wp-backup/v1/backups/{id}` | Status (`pending`/`running`/`completed`/`failed`) |
 | GET/HEAD | `/wp-json/wp-backup/v1/backups/{id}/download` | ZIP-Download |
+| DELETE | `/wp-json/wp-backup/v1/backups/{id}` | Abgeschlossenes Backup löschen (Archiv + Job); läuft noch → 409 |
 
 Alle Aufrufe erwarten `Authorization: Bearer <API-Schlüssel>` **und HTTPS**.
 `is_ssl()` wartet Forwarding-Header nicht selbst – vorausgesetzt wird, dass
@@ -137,12 +139,17 @@ Eine Zeile pro Website – neue Seiten sind damit ohne neuen Workflow gesichert.
 6. Optional: einen n8n-**Error-Workflow** zuordnen (greift nur, wenn er
    zugewiesen ist). Im Master blockiert ein fehlschlagendes Backup nicht die
    übrigen Seiten (Fehler-Ausgang beachten).
-7. Master aktivieren. Default-Zeitplan: täglich 03:00.
+7. Master aktivieren. Default-Zeitplan: **wöchentlich Montag 03:00**.
+8. Optional aber empfohlen: `n8n/wp-backup-error-alarm.json` importieren,
+   Telegram-Credential + Chat-ID eintragen, aktivieren und in Master **und** Sub
+   als Error-Workflow zuweisen – fehlgeschlagene Läufe melden sich dann per Telegram.
 
 Ablauf: Backup starten → alle 30 s Status pollen (nur bei `pending`/`running`,
 Frist ~60 min) → ZIP laden → **SHA-256 der empfangenen Bytes gegen den
-Header prüfen** → speichern. `failed`, unbekannter Status oder Fristüberschreitung
-enden mit Fehlermeldung.
+Header prüfen** → unter `/data/backups/<site_name>/` speichern →
+**NAS-Aufräumen (pro Seite die 3 neuesten ZIPs behalten)** →
+**Original auf dem Website-Server per `DELETE` freigeben**.
+`failed`, unbekannter Status oder Fristüberschreitung enden mit Fehlermeldung.
 
 ## First-Deploy-Checkliste (Staging)
 

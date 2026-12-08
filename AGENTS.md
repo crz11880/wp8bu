@@ -48,6 +48,7 @@ wp-backup-api/     WordPress-Plugin
 n8n/
   wp-backup-workflow.json  Importierbarer n8n-Sub-Workflow (pro Seite)
   wp-backup-master.json    Importierbarer n8n-Master-Workflow (Multi-Sites, Daten-Tabelle wp_sites)
+  wp-backup-error-alarm.json Error-Workflow (Telegram-Meldung bei Fehlläufen)
 AGENTS.md           Diese Datei
 README.md           Install + n8n-Setup
 ```
