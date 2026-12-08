@@ -3235,6 +3235,7 @@ final class WP_Backup_Api {
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'WP Backup API', 'wp-backup-api' ); ?></h1>
+			<?php do_action( 'wp_backup_api_admin_settings' ); ?>
 
 			<?php if ( $msg && isset( $messages[ $msg ] ) ) : ?>
 				<div class="notice <?php echo 'job-cancel-failed' === $msg ? 'notice-error' : 'notice-success'; ?> is-dismissible"><p><?php echo esc_html( $messages[ $msg ] ); ?></p></div>

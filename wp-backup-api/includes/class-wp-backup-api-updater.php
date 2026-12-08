@@ -1,6 +1,6 @@
 <?php
 /**
- * GitHub-basiererte Aktualisierungsprüfung für das Plugin.
+ * GitHub-basierte Aktualisierungsprüfung für das Plugin.
  *
  * Erscheint im normalen WP-Admin-Bildschirm "Aktualisierungen". Die neueste
  * Version wird als GitHub-Release mit dem Asset `wp-backup-api.zip` erwartet.
@@ -26,6 +26,49 @@ class WP_Backup_API_Updater {
 	public function init() {
 		add_filter( 'pre_set_site_transient_update_plugins', array( $this, 'maybe_offer_update' ) );
 		add_filter( 'plugins_api', array( $this, 'plugin_information' ), 10, 3 );
+		add_action( 'admin_post_wpbapi_check_update', array( $this, 'check_now' ) );
+		add_action( 'wp_backup_api_admin_settings', array( $this, 'render_check_button' ) );
+	}
+
+	/**
+	 * Knopf auf der Plugin-Seite: verwaisten Release-Cache verwerfen und
+	 * sofort neu bei GitHub nachfragen.
+	 */
+	public function check_now() {
+		if ( ! current_user_can( 'update_plugins' ) ) {
+			wp_die( esc_html__( 'Keine Berechtigung.', 'wp-backup-api' ) );
+		}
+
+		check_admin_referer( 'wp-backup-api-update' );
+
+		delete_transient( self::CACHE_TRANSIENT );
+		$this->latest_release();
+		delete_site_transient( 'update_plugins' );
+		wp_update_plugins();
+
+		wp_safe_redirect( self_admin_url( 'update-core.php' ), 303 );
+		exit;
+	}
+
+	/**
+	 * Knopf und Standsanzeige auf der Plugin-Einstellungsseite.
+	 */
+	public function render_check_button() {
+		if ( ! current_user_can( 'update_plugins' ) ) {
+			return;
+		}
+
+		$release = $this->latest_release();
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><p>';
+		wp_nonce_field( 'wp-backup-api-update' );
+		echo '<input type="hidden" name="action" value="wpbapi_check_update" />';
+		submit_button( __( 'Nach Updates suchen', 'wp-backup-api' ), 'secondary', 'wp_backup_api_update_check', false );
+		echo ' <span style="color:#646970;">' . esc_html(
+			$release
+				/* translators: %s: GitHub-Release-Version. */
+				? sprintf( __( 'Neuester GitHub-Stand: %s', 'wp-backup-api' ), $release['version'] )
+				: __( 'GitHub-Release konnte nicht ermittelt werden.', 'wp-backup-api' )
+		) . '</span></p></form>';
 	}
 
 	/**
