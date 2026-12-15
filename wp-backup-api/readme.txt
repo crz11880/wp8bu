@@ -38,6 +38,11 @@ Pro Website läuft maximal ein Backup.
 
 == Changelog ==
 
+= 1.5.7 =
+* Autorisierung akzeptiert zusätzlich den Header `X-WP8BU-Key` mit demselben
+  Schlüssel (Fallback für Hosts/Proxys, die den `Authorization`-Header entfernen,
+  z. B. WorldSpace). `Authorization: Bearer` bleibt der bevorzugte Weg.
+
 = 1.5.6 =
 * Bei der Erstaktivierung sind automatische Updates standardmäßig eingeschaltet.
   Bestehende Einstellungen bleiben erhalten.

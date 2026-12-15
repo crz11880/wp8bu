@@ -193,7 +193,8 @@ final class WP_Backup_Api {
 	 *
 	 * @param WP_REST_Request $request Request.
 	 *
-	 * @return bool true bei gueltigem "Authorization: Bearer <key>".
+	 * @return bool true bei gueltigem "Authorization: Bearer <key>" oder
+	 *              ersatzweise "X-WP8BU-Key: <key>".
 	 */
 	private function is_authorized( $request ) {
 		$hash = get_option( self::OPTION_KEY_HASH, '' );
@@ -203,12 +204,24 @@ final class WP_Backup_Api {
 		}
 
 		$auth = $request->get_header( 'authorization' );
+		$key  = '';
 
-		if ( ! $auth || ! preg_match( '/^Bearer\s+(\S+)$/i', $auth, $matches ) ) {
+		if ( $auth && preg_match( '/^Bearer\s+(\S+)$/i', $auth, $matches ) ) {
+			$key = $matches[1];
+		} else {
+			/*
+			 * Fallback: Manche Hosts/Proxys (z. B. WorldSpace) entfernen den
+			 * Authorization-Header vor Apache. Derselbe Schluessel wird dann im
+			 * Header "X-WP8BU-Key" akzeptiert.
+			 */
+			$key = (string) $request->get_header( 'x-wp8bu-key' );
+		}
+
+		if ( '' === $key ) {
 			return false;
 		}
 
-		return hash_equals( $hash, wp_hash( $matches[1] ) );
+		return hash_equals( $hash, wp_hash( $key ) );
 	}
 
 	/**

@@ -37,7 +37,12 @@ class WordPress:
         token = key_file.read_text(encoding="ascii").strip()
         if not re.fullmatch(r"wbp_[A-Za-z0-9]+", token):
             raise ValueError("Die Schlüsseldatei enthält keinen gültigen WP-Backup-Schlüssel.")
-        self.headers = {"Authorization": f"Bearer {token}"}
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            # Fallback für Hosts/Proxys, die den Authorization-Header entfernen
+            # (z. B. WorldSpace): derselbe Schlüssel im X-WP8BU-Key-Header.
+            "X-WP8BU-Key": token,
+        }
         self.opener = build_opener(NoRedirect())
 
     def request(self, path="", data=None, timeout=60):
