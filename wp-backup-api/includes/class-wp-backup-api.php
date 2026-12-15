@@ -2763,6 +2763,10 @@ final class WP_Backup_Api {
 			);
 		}
 
+		// Optionaler Base64-Transport: ?encoding=base64 (fuer Proxys, die
+		// Binary-Bodies veraendern, z. B. WorldSpace).
+		$base64 = 'base64' === strtolower( (string) $request->get_param( 'encoding' ) );
+
 		$this->download_stream = array(
 			'handle'   => $handle,
 			'size'     => (int) $stat['size'],
@@ -2770,6 +2774,7 @@ final class WP_Backup_Api {
 			'checksum' => $checksum,
 			'type'     => $type,
 			'request'  => spl_object_id( $request ),
+			'base64'   => $base64,
 		);
 
 		add_filter( 'rest_pre_serve_request', array( $this, 'stream_download_response' ), 10, 4 );
@@ -2809,7 +2814,14 @@ final class WP_Backup_Api {
 
 		header( 'Content-Type: ' . $stream['type'] );
 		header( 'Content-Disposition: attachment; filename="' . $stream['name'] . '"' );
-		header( 'Content-Length: ' . $stream['size'] );
+
+		if ( ! empty( $stream['base64'] ) ) {
+			header( 'X-WP-Backup-Transfer: base64' );
+			header( 'Content-Length: ' . ( (int) ceil( $stream['size'] / 3 ) * 4 ) );
+		} else {
+			header( 'Content-Length: ' . $stream['size'] );
+		}
+
 		header( 'Cache-Control: private, no-store' );
 
 		if ( $stream['checksum'] ) {
@@ -2824,12 +2836,18 @@ final class WP_Backup_Api {
 		}
 
 		$read = 0;
+		// Base64 braucht 3-Byte-Blöcke, damit keine Padding-Inseln entstehen.
+		$block = empty( $stream['base64'] ) ? 262144 : 262143;
 
 		while ( ! feof( $handle ) ) {
-			$chunk = fread( $handle, 262144 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_fread -- Streaming.
+			$chunk = fread( $handle, $block ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_fread -- Streaming.
 
 			if ( false === $chunk || '' === $chunk ) {
 				break;
+			}
+
+			if ( ! empty( $stream['base64'] ) ) {
+				$chunk = base64_encode( $chunk );
 			}
 
 			echo $chunk; // phpcs:ignore WordPress.WP.AlternativeFunctions -- Streaming.

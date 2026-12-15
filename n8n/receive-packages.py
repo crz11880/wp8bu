@@ -2,6 +2,7 @@
 """Transfer a WP Backup API package set to a verified CIFS mount."""
 
 import argparse
+import base64
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -95,6 +96,22 @@ def matches(path, item):
     )
 
 
+def copy_decoded(remote, local):
+    """Schreibt den Base64-kodierten Antwortstrom dekodiert (4-Byte-Blöcke)."""
+    acc = b""
+    while True:
+        chunk = remote.read(262144)
+        if not chunk:
+            break
+        acc += chunk
+        usable = len(acc) - (len(acc) % 4)
+        if usable:
+            local.write(base64.b64decode(acc[:usable]))
+            acc = acc[usable:]
+    if acc:
+        local.write(base64.b64decode(acc))
+
+
 def transfer(wp, job_id, directory, item, check_mount):
     check_mount()
     path = directory / item["name"]
@@ -103,13 +120,17 @@ def transfer(wp, job_id, directory, item, check_mount):
     temp = directory / (item["name"] + ".incoming")
     temp.unlink(missing_ok=True)
     try:
-        with wp.request(f"/{job_id}/parts/{item['name']}", timeout=120) as remote, temp.open("xb") as local:
+        with wp.request(f"/{job_id}/parts/{item['name']}?encoding=base64", timeout=120) as remote, temp.open("xb") as local:
             if remote.headers.get("X-WP-Backup-Sha256", "").lower() != item["sha256"]:
                 raise RuntimeError(f"Download-Header für {item['name']} stimmt nicht mit dem Manifest überein.")
+            encoded = remote.headers.get("X-WP-Backup-Transfer", "").lower() == "base64"
             advertised_length = remote.headers.get("Content-Length")
-            if item.get("bytes") is not None and advertised_length is not None and advertised_length != str(item["bytes"]):
+            if not encoded and item.get("bytes") is not None and advertised_length is not None and advertised_length != str(item["bytes"]):
                 raise RuntimeError(f"Download-Größe für {item['name']} stimmt nicht überein.")
-            shutil.copyfileobj(remote, local, length=1024 * 1024)
+            if encoded:
+                copy_decoded(remote, local)
+            else:
+                shutil.copyfileobj(remote, local, length=1024 * 1024)
             local.flush()
             os.fsync(local.fileno())
         check_mount()

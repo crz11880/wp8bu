@@ -38,6 +38,11 @@ Pro Website läuft maximal ein Backup.
 
 == Changelog ==
 
+= 1.5.8 =
+* Paket-Downloads unterstützen optionalen Base64-Transport (`?encoding=base64`,
+  Kennung im Antwort-Header `X-WP-Backup-Transfer: base64`). Schutz vor Proxys,
+  die Binary-Bodies verfälschen (z. B. WorldSpace). Standard bleibt Binär.
+
 = 1.5.7 =
 * Autorisierung akzeptiert zusätzlich den Header `X-WP8BU-Key` mit demselben
   Schlüssel (Fallback für Hosts/Proxys, die den `Authorization`-Header entfernen,
