@@ -2626,10 +2626,53 @@ final class WP_Backup_Api {
 				return new WP_Error( 'wp_backup_api_not_found', __( 'Backup-Teil nicht gefunden.', 'wp-backup-api' ), array( 'status' => 404 ) );
 			}
 
+			if ( 'database.sql' === $params['name'] && $request->has_param( 'db_offset' ) ) {
+				return $this->prepare_database_chunk( $request, $part );
+			}
+
 			return $this->prepare_download( $request, $part['path'], $params['name'], $part['sha256'], $part['type'], $part['bytes'] );
 		} catch ( Throwable $error ) {
 			return new WP_Error( 'wp_backup_api_storage', __( 'Backup-Teil konnte nicht gelesen werden.', 'wp-backup-api' ), array( 'status' => 500 ) );
 		}
+	}
+
+	private function prepare_database_chunk( $request, $part ) {
+		$query  = $request->get_query_params();
+		$value  = $query['db_offset'] ?? null;
+		$offset = is_string( $value ) ? filter_var( $value, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 0 ) ) ) : false;
+		if ( false === $offset || $offset >= $part['bytes'] ) {
+			return new WP_Error( 'wp_backup_api_invalid_offset', __( 'Ungültige Position im Datenbankexport.', 'wp-backup-api' ), array( 'status' => 400 ) );
+		}
+
+		$handle = fopen( $part['path'], 'rb' );
+		if ( ! $handle ) {
+			throw new RuntimeException( 'Datenbankexport konnte nicht geöffnet werden.' );
+		}
+		try {
+			$length = min( 4 * 1024 * 1024, $part['bytes'] - $offset );
+			$stat   = fstat( $handle );
+			if ( false === $stat || $stat['size'] !== $part['bytes'] || 0 !== fseek( $handle, $offset ) ) {
+				throw new RuntimeException( 'Datenbankexport passt nicht zum Manifest.' );
+			}
+			$data = stream_get_contents( $handle, $length );
+			if ( false === $data || strlen( $data ) !== $length ) {
+				throw new RuntimeException( 'Datenbankteil konnte nicht vollständig gelesen werden.' );
+			}
+		} finally {
+			fclose( $handle );
+		}
+
+		$this->download_stream = array(
+			'name'     => 'database.sql',
+			'type'     => $part['type'],
+			'size'     => $length,
+			'checksum' => $part['sha256'],
+			'request'  => spl_object_id( $request ),
+			'chunk'    => $data,
+			'offset'   => $offset,
+		);
+		add_filter( 'rest_pre_serve_request', array( $this, 'stream_download_response' ), 10, 4 );
+		return new WP_REST_Response( '', 200 );
 	}
 
 	/**
@@ -2828,6 +2871,15 @@ final class WP_Backup_Api {
 			header( 'X-WP-Backup-Sha256: ' . $stream['checksum'] );
 		}
 
+		if ( isset( $stream['chunk'] ) ) {
+			header( 'X-WP-Backup-Offset: ' . $stream['offset'] );
+			header( 'X-WP-Backup-Chunk-Sha256: ' . hash( 'sha256', $stream['chunk'] ) );
+			if ( 'HEAD' !== $request->get_method() ) {
+				echo $stream['chunk']; // phpcs:ignore WordPress.WP.AlternativeFunctions -- Streaming.
+			}
+			return true;
+		}
+
 		$handle = $stream['handle'];
 
 		if ( 'HEAD' === $request->get_method() ) {
@@ -2846,12 +2898,12 @@ final class WP_Backup_Api {
 				break;
 			}
 
+			$read += strlen( $chunk );
 			if ( ! empty( $stream['base64'] ) ) {
 				$chunk = base64_encode( $chunk );
 			}
 
 			echo $chunk; // phpcs:ignore WordPress.WP.AlternativeFunctions -- Streaming.
-			$read += strlen( $chunk );
 			flush();
 		}
 

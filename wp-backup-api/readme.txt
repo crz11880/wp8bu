@@ -38,6 +38,10 @@ Pro Website läuft maximal ein Backup.
 
 == Changelog ==
 
+= 1.5.9 =
+* Große Datenbankexporte können in Abschnitten heruntergeladen werden.
+  Der Paketempfänger prüft jeden Abschnitt und anschließend den gesamten Export.
+
 = 1.5.8 =
 * Paket-Downloads unterstützen optionalen Base64-Transport (`?encoding=base64`,
   Kennung im Antwort-Header `X-WP-Backup-Transfer: base64`). Schutz vor Proxys,

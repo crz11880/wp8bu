@@ -22,6 +22,7 @@ JOB_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PART_NAME = re.compile(r"part-[0-9]{6}\.bin")
 CHECKSUM = re.compile(r"[0-9a-f]{64}")
 BACKUP_DIR = re.compile(r"\d{8}T\d{6}Z_" + JOB_ID.pattern)
+DATABASE_CHUNK_SIZE = 4 * 1024 * 1024
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -112,6 +113,17 @@ def copy_decoded(remote, local):
         local.write(base64.b64decode(acc))
 
 
+def copy_database_chunk(remote, local, item, offset):
+    length = min(DATABASE_CHUNK_SIZE, item["bytes"] - offset)
+    if (remote.headers.get("X-WP-Backup-Offset") != str(offset)
+            or remote.headers.get("X-WP-Backup-Sha256", "").lower() != item["sha256"]):
+        raise RuntimeError(f"Datenbankteil bei Byte {offset} passt nicht zum Manifest.")
+    data = remote.read(length + 1)
+    if len(data) != length or hashlib.sha256(data).hexdigest() != remote.headers.get("X-WP-Backup-Chunk-Sha256"):
+        raise RuntimeError(f"Größe oder Prüfsumme des Datenbankteils bei Byte {offset} stimmt nicht.")
+    local.write(data)
+
+
 def transfer(wp, job_id, directory, item, check_mount):
     check_mount()
     path = directory / item["name"]
@@ -119,18 +131,30 @@ def transfer(wp, job_id, directory, item, check_mount):
         return
     temp = directory / (item["name"] + ".incoming")
     temp.unlink(missing_ok=True)
+    endpoint = f"/{job_id}/parts/{item['name']}?encoding=base64"
+    split_database = item["name"] == "database.sql" and item["bytes"] > DATABASE_CHUNK_SIZE
     try:
-        with wp.request(f"/{job_id}/parts/{item['name']}?encoding=base64", timeout=120) as remote, temp.open("xb") as local:
-            if remote.headers.get("X-WP-Backup-Sha256", "").lower() != item["sha256"]:
-                raise RuntimeError(f"Download-Header für {item['name']} stimmt nicht mit dem Manifest überein.")
-            encoded = remote.headers.get("X-WP-Backup-Transfer", "").lower() == "base64"
-            advertised_length = remote.headers.get("Content-Length")
-            if not encoded and item.get("bytes") is not None and advertised_length is not None and advertised_length != str(item["bytes"]):
-                raise RuntimeError(f"Download-Größe für {item['name']} stimmt nicht überein.")
-            if encoded:
-                copy_decoded(remote, local)
-            else:
-                shutil.copyfileobj(remote, local, length=1024 * 1024)
+        with temp.open("xb") as local:
+            with wp.request(endpoint + ("&db_offset=0" if split_database else ""), timeout=120) as remote:
+                chunked = split_database and remote.headers.get("X-WP-Backup-Offset") is not None
+                if chunked:
+                    copy_database_chunk(remote, local, item, 0)
+                else:
+                    if remote.headers.get("X-WP-Backup-Sha256", "").lower() != item["sha256"]:
+                        raise RuntimeError(f"Download-Header für {item['name']} stimmt nicht mit dem Manifest überein.")
+                    encoded = remote.headers.get("X-WP-Backup-Transfer", "").lower() == "base64"
+                    advertised_length = remote.headers.get("Content-Length")
+                    if not encoded and item.get("bytes") is not None and advertised_length is not None and advertised_length != str(item["bytes"]):
+                        raise RuntimeError(f"Download-Größe für {item['name']} stimmt nicht überein.")
+                    if encoded:
+                        copy_decoded(remote, local)
+                    else:
+                        shutil.copyfileobj(remote, local, length=1024 * 1024)
+            if chunked:
+                for offset in range(DATABASE_CHUNK_SIZE, item["bytes"], DATABASE_CHUNK_SIZE):
+                    check_mount()
+                    with wp.request(f"{endpoint}&db_offset={offset}", timeout=120) as remote:
+                        copy_database_chunk(remote, local, item, offset)
             local.flush()
             os.fsync(local.fileno())
         check_mount()
